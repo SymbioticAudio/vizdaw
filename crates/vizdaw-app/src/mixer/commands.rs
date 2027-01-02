@@ -91,6 +91,9 @@ pub const STRIP_EDITS: &[&str] = &[
     "mixer.replace_insert",
     "mixer.set_param",
     "mixer.load_preset",
+    "mixer.save_preset",
+    "mixer.rename_preset",
+    "mixer.delete_preset",
     "mixer.remove_bus",
     "track.set_instrument",
 ];
@@ -99,7 +102,7 @@ pub const STRIP_EDITS: &[&str] = &[
 /// strip: one `run_mixer` call, answered with the new track's name.
 pub const NEW_PLUGIN_INSTRUMENT: &str = "track.new_plugin_instrument";
 
-/// The Automation menu's mode commands.
+/// Track › Automation's mode commands.
 pub const MODE_COMMANDS: &[(&str, AutomationModeRow)] = &[
     ("automation.mode.off", AutomationModeRow::Off),
     ("automation.mode.read", AutomationModeRow::Read),
@@ -400,10 +403,10 @@ pub(crate) fn control_args(args: &[(String, ArgValue)]) -> Vec<ControlArg> {
         .collect()
 }
 
-/// A strip, group or VCA edit: one `run_mixer` call with the arguments as given (a send
-/// `index` counts from 1, as the core takes it). The status line is the
-/// command's title; a refusal is `failed` in the session's words, Busy
-/// `busy`.
+/// A strip, group or VCA edit: one `run_mixer` call with the arguments as
+/// given (a send `index` counts from 1, as the core takes it). The status
+/// line is what the core says of the edit, else the command's title; a
+/// refusal is `failed` in the session's words, Busy `busy`.
 fn strip_edit(
     id: &str,
     args: &[(String, ArgValue)],
@@ -413,8 +416,11 @@ fn strip_edit(
         return Err(ControlError::new(ErrorCode::Unavailable, GESTURE_OPEN));
     }
     let result = doc.session().run_mixer(id, control_args(args));
+    let told = result.as_ref().is_ok_and(|s| !s.edit_notes.is_empty());
     doc.apply_result(result).map_err(|e| from_viz(&e))?;
-    doc.set_status(registry::find(id).map(|c| c.title.to_owned()));
+    if !told {
+        doc.set_status(registry::find(id).map(|c| c.title.to_owned()));
+    }
     Ok(ran(doc))
 }
 
@@ -594,8 +600,8 @@ fn set_midi_mix(args: &[(String, ArgValue)], doc: &mut DocumentModel) -> Result<
 }
 
 /// `automation.mode.<mode>` from the menu, a key or the channel: the
-/// selected strips that exist now get the mode, one undo step. Arguments
-/// are ignored: the ID and the selection decide.
+/// selected strips that exist now, but hidden ones, get the mode, one
+/// undo step. Arguments are ignored: the ID and the selection decide.
 fn mode_command(id: &str, doc: &mut DocumentModel) -> Result<Ran, ControlError> {
     let Some(mode) = mode_of(id) else {
         return Err(ControlError::new(
@@ -606,15 +612,15 @@ fn mode_command(id: &str, doc: &mut DocumentModel) -> Result<Ran, ControlError> 
     if doc.gesture_open() {
         return Err(ControlError::new(ErrorCode::Unavailable, GESTURE_OPEN));
     }
-    if doc.selected_strips().is_empty() {
+    if doc.acted_strips().is_empty() {
         return Err(ControlError::new(
             ErrorCode::Unavailable,
             NO_STRIPS_SELECTED,
         ));
     }
-    let ids = doc
-        .selected_strips_that_exist()
+    doc.selected_strips_that_exist()
         .map_err(|e| thrown(&e, AutomationModes::FAILED))?;
+    let ids: Vec<u64> = doc.acted_strips().into_iter().collect();
     if ids.is_empty() {
         return Err(ControlError::new(
             ErrorCode::Unavailable,

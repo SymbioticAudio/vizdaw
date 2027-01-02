@@ -503,7 +503,7 @@ fn made_paths(paths: &[PathBuf]) {
 }
 
 /// The lock of a mutex even if a panic poisoned it.
-fn guard<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn guard<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 

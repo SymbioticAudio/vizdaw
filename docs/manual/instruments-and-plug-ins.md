@@ -25,7 +25,7 @@ The right pane's **Plug-ins** view is the same browser at full height: a pick go
 ## The plug-in browser
 
 The browser has a **Search** field at the top, then the **Built-in** folder, then one folder per plug-in format, each with a section per maker.
-The Built-in folder holds VizDAW's own effects: Channel EQ, Compressor, Delay, Gate, Limiter, Modulation, Reverb, Saturator and Utility. They are always there, on every system, and need no scan. See [Built-in Effects](built-in-effects.md).
+The Built-in folder holds VizDAW's own effects: Channel EQ, Compressor, Delay, Gate, Limiter, Looper, Modulation, Reverb, Saturator and Utility. They are always there, on every system, and need no scan. See [Built-in Effects](built-in-effects.md).
 Click a folder to open or close it; VizDAW remembers which are open. Typing in Search shows matches from every format. Click a row to pick it, or press Return when the search leaves one row. Escape closes the browser.
 
 ## Plug-in windows
@@ -33,10 +33,15 @@ Click a folder to open or close it; VizDAW remembers which are open. Typing in S
 Each plug-in has a window with its own editor. Double-click an insert, or choose Open in its menu.
 - **Bypass** at the top bypasses the plug-in, as one undo step.
 - **Learn** links the parameter you last touched to a MIDI control. See [MIDI Devices and Setup](midi-devices.md).
+- **Preset** lists the plug-in's presets and loads the one you pick. See [Presets](presets.md).
 - When a plug-in has no editor of its own, or none can be shown, the window lists its parameters with sliders instead.
-- VizDAW's built-in effects open on their own panels, with a **Preset** pop-up in the header. **Panel | List** in the header switches to a list of parameters. See [The effect window](built-in-effects.md#the-effect-window).
+- VizDAW's built-in effects open on their own panels. **Panel | List** in the header switches to a list of parameters. See [The effect window](built-in-effects.md#the-effect-window).
 
 Close the window with its close button or the close-window key. On Linux, plug-in editors run under X11 or XWayland. [[cmd:mixer.set_param]] sets a plug-in parameter by command.
+
+## Presets
+
+You can save the sound of any plug-in as a preset and load it in every song. See [Presets](presets.md).
 
 ## The Plugin Manager
 

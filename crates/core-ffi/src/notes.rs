@@ -288,7 +288,10 @@ pub fn entry(log: &RequestLog, title: &str) -> Option<String> {
         } else {
             "Changed"
         };
-        let text = format!("{}: {}", line_text(&item.thing), line_text(&item.change));
+        let mut text = line_text(&item.change);
+        if !item.thing.is_empty() {
+            text = format!("{}: {text}", line_text(&item.thing));
+        }
         match lines.iter_mut().find(|l| l.0 == kind && l.1 == *yes) {
             Some(l) => l.2.push(text),
             None => lines.push((kind, *yes, vec![text])),
@@ -793,5 +796,27 @@ mod tests {
         }
         assert_eq!(clean_song(&"é".repeat(150)).chars().count(), 90);
         assert_eq!(clean_song(&"a".repeat(150)).chars().count(), 100);
+    }
+
+    /// An item that is a sentence by itself has no thing.
+    #[test]
+    fn an_item_without_a_thing_has_no_colon() {
+        let item = |thing: &str, change: &str| ChangeItem {
+            thing: thing.into(),
+            change: change.into(),
+            co_producers: false,
+        };
+        let log = RequestLog {
+            stamp: Some("2026-11-17 10-00".into()),
+            items: vec![
+                (item("", "Delete the preset"), true),
+                (item("Strip A", "muted"), true),
+            ],
+            ..RequestLog::default()
+        };
+        assert_eq!(
+            entry(&log, "Tidy").unwrap(),
+            "## 2026-11-17 10:00 — Tidy\n- Changed (yes in chat): Delete the preset; Strip A: muted\n"
+        );
     }
 }

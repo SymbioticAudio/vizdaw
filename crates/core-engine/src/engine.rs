@@ -16,8 +16,8 @@ use crate::render::{
 };
 use crate::schedule::targets::kinds_for;
 use crate::schedule::{
-    BuiltinRoute, CompileOptions, CompileReport, MAX_TARGETS, TargetIdx, TargetKind, TargetTable,
-    TempoTable, compile,
+    BuiltinRoute, CompileOptions, CompileReport, MAX_TARGETS, PlayOnly, TargetIdx, TargetKind,
+    TargetTable, TempoTable, compile,
 };
 use crate::transport::{PlayEnd, PlayState};
 use core_media::stream::{DiskMode, MediaFile, StreamConfig, StreamWaiter, Streamer};
@@ -275,6 +275,8 @@ pub struct Engine {
     cmds_sent: Arc<AtomicU64>,
     /// Automation is suspended (spec §7.5); read by the next load.
     automation_suspended: bool,
+    /// Bounce in Place's filter; read by the next load.
+    play_only: Option<PlayOnly>,
     /// The routes last sent to the renderer: a load sends them only when
     /// they change, so a load still retires just a schedule and a graph.
     inputs_sent: crate::input::InputRoutes,
@@ -443,6 +445,7 @@ impl Engine {
             gesture_tx,
             cmds_sent,
             automation_suspended: false,
+            play_only: None,
             inputs_sent: crate::input::InputRoutes::default(),
             return_dests: Vec::new(),
             mpe_reports: mpe_rx,
@@ -520,6 +523,12 @@ impl Engine {
         self.automation_suspended
     }
 
+    /// Plays only the chosen parts on their channels (Bounce in Place); the
+    /// next [`Engine::load`] compiles with it. None: everything.
+    pub fn set_play_only(&mut self, only: Option<PlayOnly>) {
+        self.play_only = only;
+    }
+
     /// Compiles `seq` and the mixer graph and sends them (and sinks for new
     /// targets) to the renderer. Call again after every committed edit.
     pub fn load(&mut self, doc: &Document, seq: SeqId) -> Result<CompileReport, EngineError> {
@@ -562,6 +571,7 @@ impl Engine {
                 .copied()
                 .collect(),
             suspend_automation: self.automation_suspended,
+            only: self.play_only.clone(),
         };
         let (sr, max) = (self.cfg.sample_rate, self.block_frames());
         // Indices released by an earlier load are free only once a load
@@ -1040,7 +1050,9 @@ impl Engine {
                 self.shared.raise(match e {
                     PlanError::TooLarge { .. } => Faults::GRAPH_TOO_LARGE,
                     PlanError::LatencyTooLarge { .. } => Faults::LATENCY_TOO_LARGE,
-                    PlanError::Cycle | PlanError::BadIndex { .. } => Faults::GRAPH_INVALID,
+                    PlanError::Cycle | PlanError::BadIndex { .. } | PlanError::BadTap { .. } => {
+                        Faults::GRAPH_INVALID
+                    }
                 });
                 // The planner knows only `max_delay`; name the engine's
                 // limit (spec §6).
@@ -1519,6 +1531,19 @@ impl Engine {
     /// unmutes them.
     pub fn set_regions_muted(&self, on: bool) {
         self.shared.set_regions_muted(on);
+    }
+
+    /// The user's trim of the device's input delay, in frames, as
+    /// recordings are placed with: `BlockInfo::input_delay` is the delay
+    /// less it.
+    pub fn set_input_trim(&self, frames: i64) {
+        self.shared.set_input_trim(frames);
+    }
+
+    /// The device's `BlockInfo::output_delay`, in frames. Not to be changed
+    /// while the device stays as it is.
+    pub fn set_output_delay(&self, frames: u32) {
+        self.shared.set_output_delay(frames);
     }
 
     /// Current counters.

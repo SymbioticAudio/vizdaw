@@ -13,6 +13,7 @@ use core_engine::fixtures::BAR;
 use core_io::IoError;
 use core_io::dawproject::export::RegionGain;
 use core_io::dawproject::import::{ImportEnv, MediaSource, map};
+use core_io::dawproject::merge::apply::{LABEL, apply_merge};
 use core_io::dawproject::merge::decide::{
     Decision, MergePlan, MergePreview, Outcome, StripField, Unit, plan,
 };
@@ -30,10 +31,12 @@ use core_io::dawproject::{
 };
 use core_io::limits::PackageLimits;
 use core_io::report::{ItemKind, Report};
+use core_model::automation::AutomationTarget;
 use core_model::command::{
     AudioCmd, Command, EventCmd, LaneCmd, MixerCmd, RoutingCmd, SequenceCmd, SettingsCmd,
 };
 use core_model::document::{Document, SongInfo};
+use core_model::event::{EventBody, EventSpec};
 use core_model::history::History;
 use core_model::ids::{AnyId, EventId, LaneId, SeqId, StripId};
 use core_model::lane::MonitorMode;
@@ -1209,6 +1212,7 @@ fn report_lines_are_listed() {
     };
     for (what, kind) in [
         (CONFLICT_TAKE, ItemKind::Conflict),
+        (text::THEIRS_TAKE, ItemKind::Conflict),
         (CONFLICT_SETTING, ItemKind::Conflict),
         (KEPT_EMPTY, ItemKind::Conflict),
         (DELETED_THERE, ItemKind::Conflict),
@@ -1218,11 +1222,14 @@ fn report_lines_are_listed() {
         (text::LOOPS_KEPT, ItemKind::Conflict),
         (text::LOOPS_WRITTEN, ItemKind::Changed),
         (text::LOOPS_LONGER, ItemKind::Changed),
+        (text::LOOPS_SHORTER, ItemKind::Changed),
+        (text::PATTERNS_COUNTED, ItemKind::Changed),
         (PRIVATE_COPIES, ItemKind::Changed),
         (LOOPS_UNROLLED, ItemKind::Changed),
         (USES_AS_NOTES, ItemKind::Changed),
         (SEND_CURVES_GONE, ItemKind::Changed),
         (text::BUILTINS_GONE, ItemKind::Changed),
+        (text::LOOPS_BACK, ItemKind::Changed),
         (VST_KEPT, ItemKind::LeftOut),
         (MERGED, ItemKind::Note),
         (BY_NAME, ItemKind::Note),
@@ -1233,7 +1240,7 @@ fn report_lines_are_listed() {
     ] {
         assert_eq!(kind_of(what), kind, "{what}");
     }
-    assert_eq!(LINES.len(), 22);
+    assert_eq!(LINES.len(), 26);
 
     let mut reports: Vec<Report> = Vec::new();
     let (doc, seq) = fixture();
@@ -1358,6 +1365,7 @@ fn report_lines_are_listed() {
         // fix round 1) lists no Ruling 8 line.
         for later in [
             CONFLICT_TAKE,
+            text::THEIRS_TAKE,
             PRIVATE_COPIES,
             LOOPS_UNROLLED,
             USES_AS_NOTES,
@@ -1733,4 +1741,185 @@ fn a_notes_track_added_on_both_sides_with_no_notes_there_is_ours() {
         vec![of(Unit::Track, Outcome::Ours, "Track 'New'")]
     );
     assert_eq!(p.preview.conflicts, 0);
+}
+
+// ---------------------------------------------------------------- locked tracks
+
+/// The fixture with a region on Bass.
+fn with_bass_region() -> (Document, SeqId) {
+    let (doc, seq) = fixture();
+    let mut h = History::new(doc);
+    let media = *h.doc().media().keys().next().unwrap();
+    let lane = h.doc().sequence(seq).unwrap().lanes[0].id;
+    let insert = AudioCmd::Insert {
+        seq,
+        lane,
+        tick: Tick(BAR * 2),
+        media,
+        source_offset: 0,
+        length: 48_000,
+        gain_db: 0.0,
+        fade_in: Default::default(),
+        fade_out: Default::default(),
+    };
+    run(&mut h, Command::Audio(insert));
+    (h.doc().clone(), seq)
+}
+
+fn lock(h: &mut History, seq: SeqId, lane: LaneId) {
+    let lanes = vec![lane];
+    run(
+        h,
+        Command::Lane(LaneCmd::SetLocked {
+            seq,
+            lanes,
+            locked: true,
+        }),
+    );
+}
+
+/// Every change the lock kept is listed with the reason, whether it would
+/// have been an edit, an alternate take or a deletion, and none counts as
+/// applied or removed.
+#[test]
+fn the_preview_lists_what_a_lock_kept() {
+    let (doc, seq) = with_bass_region();
+    let t = trip(&doc, seq);
+    let bass = t.base_doc.sequence(seq).unwrap().lanes[0].clone();
+    let mut strips = t.base_doc.mixer().strips().values();
+    let strip = strips
+        .find(|s| s.kind == StripKind::Instrument(bass.midi_dest.unwrap()))
+        .unwrap()
+        .id;
+    let of_kind = |region: bool| {
+        let mut e = bass.active().unwrap().events.values();
+        e.find(|e| match e.body {
+            EventBody::AudioRegion { .. } => region,
+            EventBody::Note { .. } => !region,
+            _ => false,
+        })
+        .unwrap()
+        .id
+    };
+    let (note, region) = (of_kind(false), of_kind(true));
+    let mv = |h: &mut History, events: Vec<EventId>, by: i64| {
+        let delta = Tick(by);
+        run(
+            h,
+            Command::Event(EventCmd::Move {
+                events,
+                delta,
+                to_lane: None,
+            }),
+        );
+    };
+    let mut h = History::new(t.base_doc.clone());
+    mv(&mut h, vec![note, region], PPQ);
+    run(
+        &mut h,
+        Command::Lane(LaneCmd::Rename {
+            seq,
+            lane: bass.id,
+            name: "Low".into(),
+        }),
+    );
+    let point = EventBody::automation(AutomationTarget::StripFader(strip), 0.5);
+    run(
+        &mut h,
+        Command::Event(EventCmd::Insert {
+            seq,
+            lane: bass.id,
+            events: vec![EventSpec::new(Tick(0), point)],
+        }),
+    );
+    let changed = returned_as(&t, h.doc());
+    let deleted = return_file(&t, Strip::Nothing, |p, _| {
+        for name in ["Bass", "Bass audio"] {
+            let id = tracks(p)
+                .find(|t| t.named.name.as_deref() == Some(name))
+                .and_then(|t| t.named.id.clone());
+            if let Some(id) = id {
+                remove_track(p, &id);
+            }
+        }
+    });
+
+    // Unlocked: what the lock is about to keep.
+    let open = plan_of(&t, &changed, &t.base_doc);
+    assert!(open.preview.applied >= 4, "{:?}", decided(&open));
+
+    for ours_too in [false, true] {
+        let mut o = History::new(t.base_doc.clone());
+        if ours_too {
+            mv(&mut o, vec![note, region], 2 * PPQ);
+        }
+        lock(&mut o, seq, bass.id);
+        let p = plan_of(&t, &changed, o.doc());
+        let c = &p.preview;
+        // The file's name for the strip of Bass's audio part: the mixer is
+        // free.
+        let applied = p.decisions.iter().filter(|d| d.outcome == Outcome::Theirs);
+        let applied: Vec<_> = applied.map(|d| &d.unit).collect();
+        assert_eq!(applied, [&Unit::Strip(StripField::Name)]);
+        assert_eq!((c.applied, c.removed), (1, 0), "{:?}", decided(&p));
+        let lines = &item(&p.report, ItemKind::Conflict, NOT_APPLIED).details;
+        for part in ["name", "notes", "regions", "level automation"] {
+            let found = lines
+                .iter()
+                .filter(|l| l.contains(&format!(": {part} (Bass is locked): here ")))
+                .count();
+            // Both parts of the split track have a name.
+            let want = if part == "name" { 2 } else { 1 };
+            assert_eq!(found, want, "{part}: {lines:#?}");
+        }
+        assert_eq!(lines.len(), c.conflicts as usize, "{lines:#?}");
+        assert_eq!(lines, &c.conflict_lines);
+        assert!(!has(&p.report, TAKE_PARTS));
+    }
+
+    let mut o = History::new(t.base_doc.clone());
+    lock(&mut o, seq, bass.id);
+    let p = plan_of(&t, &deleted, o.doc());
+    let c = &p.preview;
+    assert_eq!((c.applied, c.removed), (0, 0), "{:?}", decided(&p));
+    assert_eq!(
+        item(&p.report, ItemKind::Conflict, NOT_APPLIED).details,
+        [
+            "Track 'Bass': deleted in the other DAW (Bass is locked)",
+            "Track 'Bass audio': deleted in the other DAW (Bass is locked)",
+        ]
+    );
+    assert_eq!(text::track_locked("Bass"), "Bass is locked");
+}
+
+/// The lock leaves the mixer free (H2): theirs' level and pan land.
+#[test]
+fn the_mixer_of_a_locked_track_still_merges() {
+    let (doc, seq) = fixture();
+    let t = trip(&doc, seq);
+    let i = ids(&t);
+    let path = return_file(&t, Strip::Nothing, |p, _| {
+        set_db(p, "c1", -3.0);
+        let pan = channel(p, "c1").pan.as_deref_mut().expect("a pan");
+        // The file's pan runs from 0 to 1.
+        pan.value = Some(0.75);
+    });
+    let o = ours(&t, |h, i| lock(h, seq, i.bass));
+    let p = plan_of(&t, &path, &o);
+    for (field, what) in [(StripField::Level, "level"), (StripField::Pan, "pan")] {
+        let d = decision(&p, &Unit::Strip(field));
+        assert_eq!(d.outcome, Outcome::Theirs, "{what}");
+    }
+    assert!(!has(&p.report, NOT_APPLIED));
+    let mut h = History::new(o.clone());
+    h.begin(LABEL).unwrap();
+    apply_merge(&mut h, &p, "2026-11-13", &mut Report::default()).expect("applies");
+    h.commit().unwrap();
+    let strip = h.doc().mixer().strip(i.bass_strip).unwrap();
+    assert!((strip.gain_db + 3.0).abs() < 1e-6, "{}", strip.gain_db);
+    assert!((strip.pan - 0.5).abs() < 1e-6, "{}", strip.pan);
+    assert_eq!(
+        h.doc().lane(seq, i.bass).unwrap(),
+        o.lane(seq, i.bass).unwrap()
+    );
 }

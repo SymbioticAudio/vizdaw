@@ -36,6 +36,9 @@ pub const RULES: &[(&str, Rule)] = &[
     ("feeds_composers_bus", feeds_composers_bus_rule),
     ("into_composers_strip", into_composers_strip_rule),
     ("synth_sound", synth_sound_rule),
+    ("loop_layers", loop_layers_rule),
+    ("loop_output", loop_output_rule),
+    ("unlock", unlock_rule),
 ];
 
 /// `items` (the step's diff) as sheet rows: [`base_rule`], then each of
@@ -218,6 +221,197 @@ pub fn synth_sound_rule(_step: &Step<'_>, rows: &mut Vec<ChangeItemRow>) {
     }
 }
 
+/// What is recorded in a looper is the composer's, whoever made its strip
+/// (looper plan Task 10): its strip's item asks when the step changes which
+/// of a loop's layers sound, or Reverse or Half on a loop that has layers.
+/// The options, a loop's length and its level are as the strip is.
+// Every rule has the one signature, [`Rule`].
+#[allow(clippy::ptr_arg)]
+pub fn loop_layers_rule(step: &Step<'_>, rows: &mut Vec<ChangeItemRow>) {
+    for (strip, slot) in step.before.mixer().slots() {
+        let now = step.after.plugin_slot(slot.id);
+        let now = now.and_then(|p| p.looper.as_deref());
+        let (Some(was), Some(now)) = (slot.looper.as_deref(), now) else {
+            continue;
+        };
+        let plays_otherwise = was.loops.iter().zip(&now.loops).any(|(a, b)| {
+            !a.layers.is_empty()
+                && ((a.shown, a.reverse, a.half) != (b.shown, b.reverse, b.half)
+                    || a.layers != b.layers)
+        });
+        let Ok(strip) = step.before.mixer().strip(strip) else {
+            continue;
+        };
+        if plays_otherwise {
+            let thing = format!("Strip {}", diff::shown_name(&strip.name));
+            for r in rows.iter_mut().filter(|r| r.thing == thing) {
+                r.composers_work = true;
+            }
+        }
+    }
+}
+
+/// A loop's output is what feeds a bus, as a strip's is: one that is set to a
+/// bus of the composer's, or taken away from it (as when its looper is
+/// removed), makes the looper's strip's item ask, whoever's looper it is.
+// Every rule has the one signature, [`Rule`].
+#[allow(clippy::ptr_arg)]
+pub fn loop_output_rule(step: &Step<'_>, rows: &mut Vec<ChangeItemRow>) {
+    use core_model::mixer::StripKind;
+    use core_model::mixer_rules::{EdgeKind, routing_edges};
+    use std::collections::BTreeSet;
+    let strip = |id| step.before.mixer().strip(id);
+    let into = |doc: &Document| -> BTreeSet<_> {
+        let mut edges = routing_edges(doc.mixer());
+        edges.retain(|(_, to, kind)| {
+            let composers =
+                |to| strip(to).is_ok_and(|s| s.kind == StripKind::Bus && !s.co_producer);
+            matches!(kind, EdgeKind::Loop(..)) && composers(*to)
+        });
+        edges.into_iter().collect()
+    };
+    for (from, _, _) in into(step.before).symmetric_difference(&into(step.after)) {
+        let Ok(from) = strip(*from) else {
+            continue;
+        };
+        let thing = format!("Strip {}", diff::shown_name(&from.name));
+        for r in rows.iter_mut().filter(|r| r.thing == thing) {
+            r.composers_work = true;
+        }
+    }
+}
+
+/// What a line says of a locked track that an Undo or Redo changes.
+const CHANGED_LOCKED: &str = "changed, though it is locked";
+/// What it says of one that an Undo or Redo deletes.
+const DELETED_LOCKED: &str = "deleted, though it is locked";
+
+/// A locked track the step does not leave as it was. The composer is asked
+/// about it every time, whoever's track it is: a lock is their word that
+/// nothing on it changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockLine {
+    /// The track's thing, as the diff names it.
+    thing: String,
+    /// Its thing with its sequence, when `thing` could be another track.
+    in_sequence: Option<String>,
+    /// What the sheet says of it.
+    words: &'static str,
+}
+
+impl LockLine {
+    /// The thing its row names.
+    fn shown(&self) -> &str {
+        self.in_sequence.as_deref().unwrap_or(&self.thing)
+    }
+
+    /// Whether `r` is the row that says it.
+    fn is(&self, r: &ChangeItemRow) -> bool {
+        // The diff joins an unlock to the track's other changes.
+        let joined = || r.change.split(", ").any(|part| part == self.words);
+        r.thing == self.shown() && (r.change == self.words || joined())
+    }
+}
+
+/// The line that says `words` of locked track `lane` of `seq`, the track
+/// placed as [`track_thing`] does. It names the sequence too when another
+/// one has a track of the same name and place.
+fn lock_line(
+    before: &Document,
+    after: &Document,
+    (seq, lane): (core_model::ids::SeqId, core_model::ids::LaneId),
+    words: &'static str,
+) -> Option<LockLine> {
+    let thing = track_thing(before, after, seq, lane)?;
+    let others = before.sequences().values().filter(|s| s.id != seq);
+    let alike = others
+        .flat_map(|s| s.lanes.iter().map(move |l| (s.id, l.id)))
+        .any(|(s, l)| {
+            let place = if after.lane(s, l).is_ok() {
+                after
+            } else {
+                before
+            };
+            track_thing(before, place, s, l).as_ref() == Some(&thing)
+        });
+    let in_sequence = alike.then(|| {
+        let i = after.sequences().keys().position(|s| *s == seq);
+        let name = before.sequence(seq).map(|s| diff::shown_name(&s.name));
+        let (i, name) = (i.unwrap_or_default() + 1, name.unwrap_or_default());
+        format!("{thing} (Sequence {i}, {name})")
+    });
+    Some(LockLine {
+        thing,
+        in_sequence,
+        words,
+    })
+}
+
+/// The locked tracks that the step from `before` to `after` unlocks.
+pub fn unlocked(before: &Document, after: &Document) -> Vec<LockLine> {
+    let lanes = before.sequences().values();
+    lanes
+        .flat_map(|s| s.lanes.iter().map(move |l| (s.id, l)))
+        .filter(|(seq, l)| l.locked && after.lane(*seq, l.id).is_ok_and(|a| !a.locked))
+        .filter_map(|(seq, l)| lock_line(before, after, (seq, l.id), diff::UNLOCKED))
+        .collect()
+}
+
+/// [`unlocked`] for an Undo or Redo, which restores a whole song and never
+/// meets the lock: also the tracks it leaves locked and changes, and those
+/// it deletes. An unlock inside a request, which is one step, shows only so.
+pub fn unlocked_or_changed(before: &Document, after: &Document) -> Vec<LockLine> {
+    let mut lines = unlocked(before, after);
+    for (seq, lane) in core_model::lock::changed_locked(before, after) {
+        let line = match after.lane(seq, lane) {
+            Ok(l) if !l.locked => continue,
+            Ok(_) => lock_line(before, after, (seq, lane), CHANGED_LOCKED),
+            // Gone: its place is the one it had.
+            Err(_) => lock_line(before, before, (seq, lane), DELETED_LOCKED),
+        };
+        lines.extend(line);
+    }
+    lines
+}
+
+/// Makes `rows` ask about each of `lines`' tracks, with a row for each line
+/// that no row says yet (the diff's words may be cut short).
+pub fn say_lock_lines(lines: &[LockLine], rows: &mut Vec<ChangeItemRow>) {
+    for line in lines {
+        for r in rows.iter_mut().filter(|r| r.thing == line.thing) {
+            r.composers_work = true;
+        }
+        // The diff's row for it gets the sequence's name.
+        let plain = |r: &&mut ChangeItemRow| r.thing == line.thing && r.change == line.words;
+        if let Some(name) = &line.in_sequence
+            && let Some(r) = rows.iter_mut().find(plain)
+        {
+            r.thing = name.clone();
+        }
+        if !rows.iter().any(|r| line.is(r)) {
+            rows.push(ChangeItemRow {
+                thing: line.shown().to_owned(),
+                change: line.words.into(),
+                composers_work: true,
+            });
+        }
+    }
+}
+
+/// `rows` as those that say one of `lines`, and the rest, each in order.
+pub fn lock_lines_first(
+    lines: &[LockLine],
+    rows: Vec<ChangeItemRow>,
+) -> (Vec<ChangeItemRow>, Vec<ChangeItemRow>) {
+    rows.into_iter()
+        .partition(|r| lines.iter().any(|l| l.is(r)))
+}
+
+/// Unlocking a track asks, whoever's track it is ([`unlocked`]).
+pub fn unlock_rule(step: &Step<'_>, rows: &mut Vec<ChangeItemRow>) {
+    say_lock_lines(&unlocked(step.before, step.after), rows);
+}
+
 /// True when destination `dest` is an instrument of Co-Producer's in
 /// `doc` (the song after the step, so an instrument the step made counts):
 /// a plug-in instrument whose slot or strip is Co-Producer's. An
@@ -313,21 +507,23 @@ enum Cut {
     Rerouted(core_model::mixer::Output),
 }
 
-/// The strips that feed strip `bus` in `doc`, by output or send, directly
-/// or through other buses, in display order; never `bus` itself.
+/// The strips that feed strip `bus` in `doc`, by output, send or a loop's
+/// output, directly or through other buses, in display order; never `bus`
+/// itself. A sidechain is not heard through the strip it goes to.
 fn feeders(
     doc: &core_model::document::Document,
     bus: core_model::ids::StripId,
 ) -> Vec<core_model::ids::StripId> {
-    use core_model::mixer::Output;
+    use core_model::mixer_rules::{EdgeKind, routing_edges};
     let m = doc.mixer();
+    let mut edges = routing_edges(m);
+    edges.retain(|(_, _, kind)| !matches!(kind, EdgeKind::Sidechain(_)));
     let mut reached = std::collections::BTreeSet::from([bus]);
     let mut todo = vec![bus];
     while let Some(t) = todo.pop() {
-        for s in m.strips().values() {
-            let feeds = s.output == Output::Bus(t) || s.sends.iter().any(|x| x.target == t);
-            if feeds && reached.insert(s.id) {
-                todo.push(s.id);
+        for (from, to, _) in &edges {
+            if *to == t && reached.insert(*from) {
+                todo.push(*from);
             }
         }
     }
@@ -822,6 +1018,24 @@ mod tests {
         let alone = run(&with, cmds[0].clone());
         assert_eq!(
             ruled(&with, &alone, &cmds, bus_cut_rule),
+            vec![row(thing, "muted", false)]
+        );
+        // A sidechain is not heard through the strip it is on.
+        let add = Command::Mixer(MixerCmd::AddInsert {
+            strip: verb,
+            index: None,
+            plugin: core_host::builtin::looper::looper_ref(),
+        });
+        let listens = acting(&with, add);
+        let slot = listens.mixer().strip(verb).unwrap().inserts[0].id;
+        let source = Some(drums);
+        let listens = run(
+            &listens,
+            Command::Mixer(MixerCmd::SetSidechain { slot, source }),
+        );
+        let muted = run(&listens, cmds[0].clone());
+        assert_eq!(
+            ruled(&listens, &muted, &cmds, bus_cut_rule),
             vec![row(thing, "muted", false)]
         );
     }

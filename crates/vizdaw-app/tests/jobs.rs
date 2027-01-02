@@ -399,6 +399,7 @@ fn cancelling_a_job_asks_the_session() {
         id: 1,
         kind: JobKindRow::Import,
         progress: 0.4,
+        text: "Importing audio…".into(),
     };
     assert_eq!(m.banners(), vec![banner.clone()]);
     assert_eq!(banner.button().as_deref(), Some("Cancel"));
@@ -514,6 +515,16 @@ fn job_texts_and_failure_titles_are_swifts() {
         (K::ExportAaf, "Exporting AAF…", "AAF Export Failed"),
         (K::ImportAaf, "Importing AAF…", "AAF Import Failed"),
         (K::ImportStems, "Importing Stems…", "Stems Import Failed"),
+        (
+            K::LoopToTrack,
+            "Putting the loop on a track…",
+            "To Track Failed",
+        ),
+        (
+            K::BounceInPlace,
+            "Bouncing in place…",
+            "Bounce in Place Failed",
+        ),
     ];
     for (k, text, title) in all {
         assert_eq!(job_text(k), text);

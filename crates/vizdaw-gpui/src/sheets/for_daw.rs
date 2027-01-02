@@ -199,6 +199,14 @@ pub(crate) fn error_row(e: &str, scope: &mut RegistryScope) -> AnyElement {
         .into_any_element()
 }
 
+/// The line that says why something failed, readable on every theme's
+/// ground: its icon in the error colour, the text in the sheet's.
+pub(crate) fn reason_row(e: &str, scope: &mut RegistryScope) -> AnyElement {
+    let fault = icon(scope, AppIcon::Fault, SIZE);
+    let fault = div().text_color(rgb(colors::error())).child(fault);
+    led_row(fault, e, scope).into_any_element()
+}
+
 /// A warning line: its icon in the warning colour, the text in the sheet's.
 pub(crate) fn warning_row(w: &str, scope: &mut RegistryScope) -> AnyElement {
     let warning = icon(scope, AppIcon::Warning, SIZE);

@@ -10,8 +10,9 @@ use crate::strip_chart::{MAX_ROWS, StripLane};
 pub use crate::list::ListFilter;
 
 /// The detail editors. `ui.json` spells them camel-case (`pianoRoll`), the
-/// control channel snake-case ([`DetailEditorKind::name`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+/// control channel snake-case ([`DetailEditorKind::name`]). One a newer
+/// app wrote reads as the Piano Roll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DetailEditorKind {
     #[default]
@@ -19,19 +20,43 @@ pub enum DetailEditorKind {
     List,
     StripChart,
     DrumGrid,
+    StepEditor,
+}
+
+impl<'de> Deserialize<'de> for DetailEditorKind {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(d)?;
+        Ok(match name.as_str() {
+            "list" => DetailEditorKind::List,
+            "stripChart" => DetailEditorKind::StripChart,
+            "drumGrid" => DetailEditorKind::DrumGrid,
+            "stepEditor" => DetailEditorKind::StepEditor,
+            _ => DetailEditorKind::PianoRoll,
+        })
+    }
 }
 
 impl DetailEditorKind {
-    pub const ALL: [DetailEditorKind; 4] = [
+    pub const ALL: [DetailEditorKind; 5] = [
         DetailEditorKind::PianoRoll,
         DetailEditorKind::List,
         DetailEditorKind::StripChart,
         DetailEditorKind::DrumGrid,
+        DetailEditorKind::StepEditor,
     ];
 
-    /// This app has the editor: every kind does since slice 10d.
-    pub fn is_available(self) -> bool {
-        true
+    /// The app offers the editor; `in_song`: the song has a pattern, beside
+    /// which the Step Editor shows before it is offered.
+    pub fn is_available(self, in_song: bool) -> bool {
+        self != DetailEditorKind::StepEditor
+            || !core_control::pattern::is_hidden("editors.step_editor", in_song)
+    }
+
+    /// The editor can be the last-used one, which opens regions that name
+    /// no other: patterns open in the Step Editor by themselves, and
+    /// nothing else can.
+    pub fn is_remembered(self) -> bool {
+        self != DetailEditorKind::StepEditor
     }
 
     pub fn title(self) -> &'static str {
@@ -40,6 +65,7 @@ impl DetailEditorKind {
             DetailEditorKind::List => "List",
             DetailEditorKind::StripChart => "Strip Chart",
             DetailEditorKind::DrumGrid => "Drum Grid",
+            DetailEditorKind::StepEditor => "Step Editor",
         }
     }
 
@@ -50,6 +76,7 @@ impl DetailEditorKind {
             DetailEditorKind::List => "list",
             DetailEditorKind::StripChart => "strip_chart",
             DetailEditorKind::DrumGrid => "drum_grid",
+            DetailEditorKind::StepEditor => "step_editor",
         }
     }
 
@@ -60,6 +87,7 @@ impl DetailEditorKind {
             DetailEditorKind::List => "2",
             DetailEditorKind::StripChart => "3",
             DetailEditorKind::DrumGrid => "4",
+            DetailEditorKind::StepEditor => "6",
         }
     }
 }
@@ -110,6 +138,19 @@ impl EditorTarget {
             | EditorTarget::Lane { lane, .. }
             | EditorTarget::Region { lane, .. } => Some(lane),
             EditorTarget::Sequence { .. } => None,
+        }
+    }
+
+    /// The same thing as `other`: a region is, on whichever track it is.
+    pub fn same_as(&self, other: &EditorTarget) -> bool {
+        match (*self, *other) {
+            (
+                EditorTarget::Region { seq, region, .. },
+                EditorTarget::Region {
+                    seq: s, region: r, ..
+                },
+            ) => (seq, region) == (s, r),
+            (a, b) => a == b,
         }
     }
 }

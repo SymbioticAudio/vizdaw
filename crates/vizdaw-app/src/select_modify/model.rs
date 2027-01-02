@@ -434,7 +434,7 @@ impl DocumentModel {
             self.say(NOTHING_ON.into());
             return false;
         };
-        if self.editor.gesture_open() {
+        if self.gesture_open() {
             self.say(GESTURE_OPEN.into());
             return false;
         }
@@ -472,7 +472,7 @@ impl DocumentModel {
         let c = &self.select_modify.config;
         if c.rule().is_some()
             && c.select.mode != SelectModeRow::Refine
-            && self.selection().lanes.is_empty()
+            && self.acted_selection().lanes.is_empty()
         {
             self.say(NO_TRACKS.into());
             if pending {
@@ -481,7 +481,7 @@ impl DocumentModel {
             return false;
         }
         let seed = self.select_modify.next_seed();
-        let filter = self.select_modify.filter.clone();
+        let filter = self.with_hidden(self.select_modify.filter.clone());
         let ok = self.edit_filtered(reseeded(cmd, seed), filter);
         if ok {
             self.select_modify.drop_request();
@@ -563,7 +563,7 @@ impl DocumentModel {
     /// Repeats the last modification on the selection in place. The error
     /// is the status line's text.
     pub fn modify_again(&mut self) -> Result<(), String> {
-        let filter = self.modify_again_filter();
+        let filter = self.with_hidden(self.modify_again_filter());
         if self.edit_filtered(EditCommand::ModifyAgain, filter) {
             Ok(())
         } else {

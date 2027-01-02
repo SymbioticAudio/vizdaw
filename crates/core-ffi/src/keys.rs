@@ -7,7 +7,7 @@ use crate::control::ModifiersRow;
 use crate::error::VizError;
 use crate::guard::{ffi_guard, lock};
 use core_control::bindings::{
-    self, COMMAND, CONTROL, Chord, MAX_JSON, OPTION, SHIFT, default_chords,
+    self, COMMAND, CONTROL, Chord, KeyPlace, MAX_JSON, OPTION, SHIFT, default_chords,
 };
 use core_control::registry::{COMMANDS, KeyContext};
 use std::sync::{Arc, Mutex};
@@ -25,6 +25,8 @@ pub struct BindingRow {
     pub menu_item: bool,
     /// Its keys are live only during step entry.
     pub step_entry: bool,
+    /// Its keys are live only while the Step Editor has the keyboard.
+    pub step_editor: bool,
     /// Its keys now, as menus show them (`⇧⌘S`).
     pub keys: Vec<String>,
     /// Its default keys.
@@ -45,6 +47,15 @@ pub struct BindingRow {
     /// controller ruling, customised, after B2). Losing a default to
     /// another command's binding does not make it customised.
     pub customised: bool,
+}
+
+/// Where a key is pressed: which keys beside the global ones are live.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, uniffi::Record)]
+pub struct KeyPlaceRow {
+    /// Step entry is on.
+    pub step_entry: bool,
+    /// The Step Editor has the keyboard.
+    pub step_editor: bool,
 }
 
 fn mods_row(m: u8) -> ModifiersRow {
@@ -106,6 +117,7 @@ impl Keymap {
                     title: c.title.to_string(),
                     menu_item: c.menu_item,
                     step_entry: c.context == KeyContext::StepEntry,
+                    step_editor: c.context == KeyContext::StepEditor,
                     keys: now.iter().map(Chord::text).collect(),
                     defaults: defaults.iter().map(Chord::text).collect(),
                     menu_key: now.first().map(Chord::menu_key),
@@ -118,23 +130,27 @@ impl Keymap {
             .collect()
     }
 
-    /// The command a key press runs (plan 4f Ruling 4): during step entry
-    /// its keys first, except the number row's when `reserve_numbers`;
-    /// then the global keys. None for a key VizDAW does not bind.
+    /// The command a key press runs in `place` (plan 4f Ruling 4): step
+    /// entry's keys first, then the Step Editor's, except the number row's
+    /// when `reserve_numbers`; then the global keys. None for a key VizDAW does not bind.
     pub fn lookup(
         &self,
         key_code: u16,
         modifiers: ModifiersRow,
-        step_entry: bool,
+        place: KeyPlaceRow,
         reserve_numbers: bool,
     ) -> Option<String> {
         let chord = Chord::new(key_code, mods_bits(&modifiers))?;
+        let place = KeyPlace {
+            step_entry: place.step_entry,
+            step_editor: place.step_editor,
+        };
         lock(&self.inner)
-            .lookup(chord, step_entry, reserve_numbers)
+            .lookup(chord, place, reserve_numbers)
             .map(str::to_string)
     }
 
-    /// The command (global or step entry's) a keyboard slot's key (`a`, `F5`) with
+    /// The command (global, step entry's or the Step Editor's) a keyboard slot's key (`a`, `F5`) with
     /// `modifiers` (the slot's bitmask) would clash with (parent spec §5:
     /// such a slot is refused).
     pub fn slot_clash(&self, key: String, modifiers: u8) -> Option<String> {

@@ -2,7 +2,7 @@
 //! (no file reads at run time), front matter and a small Markdown subset
 //! parsed into blocks and sections. The parsers never panic on odd text;
 //! only [`pages`] panics, on a malformed shipped page.
-use crate::registry;
+use crate::registry::{self, InSong};
 use std::sync::OnceLock;
 
 /// `(file name, text)` of every manual page, alphabetical.
@@ -18,6 +18,10 @@ pub const SOURCES: &[(&str, &str)] = &[
     (
         "automation.md",
         include_str!("../../../docs/manual/automation.md"),
+    ),
+    (
+        "bounce-in-place.md",
+        include_str!("../../../docs/manual/bounce-in-place.md"),
     ),
     (
         "built-in-effects.md",
@@ -71,6 +75,7 @@ pub const SOURCES: &[(&str, &str)] = &[
         "list-editor.md",
         include_str!("../../../docs/manual/list-editor.md"),
     ),
+    ("looper.md", include_str!("../../../docs/manual/looper.md")),
     (
         "markers-and-tempo.md",
         include_str!("../../../docs/manual/markers-and-tempo.md"),
@@ -106,6 +111,10 @@ pub const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../docs/manual/modulation.md"),
     ),
     (
+        "presets.md",
+        include_str!("../../../docs/manual/presets.md"),
+    ),
+    (
         "recording.md",
         include_str!("../../../docs/manual/recording.md"),
     ),
@@ -125,6 +134,10 @@ pub const SOURCES: &[(&str, &str)] = &[
     (
         "songs-and-files.md",
         include_str!("../../../docs/manual/songs-and-files.md"),
+    ),
+    (
+        "step-editor.md",
+        include_str!("../../../docs/manual/step-editor.md"),
     ),
     (
         "step-entry.md",
@@ -519,7 +532,7 @@ pub struct Page {
 }
 
 fn build(slug: &'static str, text: &'static str) -> Result<Page, String> {
-    let (meta, body) = front_matter(text).map_err(|e| format!("{slug}: {e}"))?;
+    let (mut meta, body) = front_matter(text).map_err(|e| format!("{slug}: {e}"))?;
     let mut sections = Vec::new();
     let mut current = (meta.title.clone(), String::new(), Vec::new());
     for block in blocks(body) {
@@ -535,6 +548,11 @@ fn build(slug: &'static str, text: &'static str) -> Result<Page, String> {
         current.2.push(block);
     }
     sections.push(make_section(current.0, current.1, current.2));
+    // Hiding and locking tracks: a section that names one of the commands is
+    // left out until the app offers them (`track_flags::OFFERED`).
+    let hidden = |id: &String| crate::track_flags::is_hidden(id);
+    sections.retain(|s| !s.commands.iter().any(hidden));
+    meta.commands.retain(|id| !hidden(id));
     Ok(Page {
         slug,
         meta,
@@ -561,6 +579,13 @@ pub fn pages() -> &'static [Page] {
 /// The page with this slug.
 pub fn page(slug: &str) -> Option<&'static Page> {
     pages().iter().find(|p| p.slug == slug)
+}
+
+/// Whether Help leaves `page` out: every command it documents is one the
+/// app does not offer, and no song has what they work on.
+pub fn is_hidden(page: &Page, in_song: InSong) -> bool {
+    let mut commands = page.meta.commands.iter().peekable();
+    commands.peek().is_some() && commands.all(|id| in_song.hides(id))
 }
 
 /// `index` first, then the order of `index.md`'s links, then any page the
@@ -753,8 +778,14 @@ fn excerpt(section: &Section, page_title: &str, terms: &[String]) -> String {
 
 /// Searches every section: all whitespace-separated terms must occur
 /// (case-insensitively) in the heading, page title, text or a command
-/// title/id. Best matches first, then reading order.
+/// title/id. Best matches first, then reading order. Pages of what the app
+/// does not offer stay out ([`search_beside`]).
 pub fn search(query: &str, limit: usize) -> Vec<Hit> {
+    search_beside(query, limit, InSong::default())
+}
+
+/// [`search`] with the pages about what the song holds (`in_song`).
+pub fn search_beside(query: &str, limit: usize, in_song: InSong) -> Vec<Hit> {
     let q: String = query.trim().chars().take(QUERY_MAX).collect();
     let terms: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();
     if terms.is_empty() {
@@ -762,7 +793,7 @@ pub fn search(query: &str, limit: usize) -> Vec<Hit> {
     }
     let limit = limit.clamp(1, LIMIT_MAX);
     let mut found: Vec<(u8, Hit)> = Vec::new();
-    for p in cached_order() {
+    for p in cached_order().iter().filter(|p| !is_hidden(p, in_song)) {
         let title = p.meta.title.to_lowercase();
         for s in &p.sections {
             let heading = s.heading.to_lowercase();

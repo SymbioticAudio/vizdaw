@@ -5,8 +5,8 @@ mod common;
 
 use std::sync::{Mutex, MutexGuard};
 use vizdaw_ffi::surfaces::{
-    LearnModeRow as Mode, cancel_learn, command_maps, debug_advance, debug_reset, learn_command,
-    learn_state, remove_command_map,
+    LearnModeRow as Mode, cancel_learn, command_maps, debug_advance, debug_input_at, debug_reset,
+    learn_command, learn_state, remove_command_map,
 };
 use vizdaw_ffi::{AutomationTargetRow as Target, Session};
 
@@ -120,7 +120,8 @@ fn a_command_map_is_learnt_into_the_app_preferences() {
         s.take_surface_events().unwrap(),
         vec![E::Command {
             id: "transport.play_stop".into(),
-            programmatic: true
+            programmatic: true,
+            host_time_ns: None
         }]
     );
     remove_command_map("transport.play_stop".into()).unwrap();
@@ -840,4 +841,148 @@ fn a_note_on_a_learned_map_takes_never_reaches_an_input_chain() {
         "the map drove its target"
     );
     assert_60_never_reached_the_chain();
+}
+
+/// Learns `bytes` from "Pedal" to command `id`.
+fn learn(s: &Session, id: &str, bytes: &[u8]) {
+    learn_command(id.into()).unwrap();
+    s.inject_midi("Pedal".into(), bytes.to_vec()).unwrap();
+    debug_advance(301);
+    s.idle().unwrap();
+}
+
+/// The commands that asked since the last call, each with its time.
+fn asked(s: &Session) -> Vec<(String, Option<u64>)> {
+    use vizdaw_ffi::surfaces::SurfaceEventRow as E;
+    s.idle().unwrap();
+    let events = s.take_surface_events().unwrap().into_iter();
+    events
+        .filter_map(|e| match e {
+            E::Command {
+                id, host_time_ns, ..
+            } => Some((id, host_time_ns)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Looper plan Task 10: a pedal or a pad presses once, when it goes down.
+#[test]
+fn a_learned_note_and_a_learned_cc_press_once() {
+    let _g = serial();
+    let s = Session::new_demo().unwrap();
+    s.focus_surfaces().unwrap();
+    learn(&s, "looper.loop_1", &[0x99, 36, 100]);
+    learn(&s, "looper.stop", &[0xB0, 64, 127]);
+    learn(&s, "looper.loop_2", &[0xB1, 64, 127]);
+    // The pedal the learn heard is still down, and comes up.
+    s.inject_midi("Pedal".into(), vec![0xB0, 64, 90]).unwrap();
+    assert_eq!(asked(&s), [], "the learn's own press goes on");
+    for bytes in [[0x89, 36, 0], [0xB0, 64, 0], [0xB1, 64, 0]] {
+        s.inject_midi("Pedal".into(), bytes.to_vec()).unwrap();
+    }
+    asked(&s);
+    let presses = |bytes: &[u8]| -> Vec<String> {
+        s.inject_midi("Pedal".into(), bytes.to_vec()).unwrap();
+        asked(&s).into_iter().map(|(id, _)| id).collect()
+    };
+    let none: [&str; 0] = [];
+    for _ in 0..2 {
+        assert_eq!(presses(&[0x99, 36, 100]), ["looper.loop_1"]);
+        assert_eq!(presses(&[0x89, 36, 64]), none, "a note off");
+        assert_eq!(presses(&[0x99, 36, 1]), ["looper.loop_1"]);
+        assert_eq!(presses(&[0x99, 36, 0]), none, "a note on of velocity 0");
+        assert_eq!(presses(&[0x99, 37, 100]), none, "another note");
+    }
+    for _ in 0..2 {
+        assert_eq!(presses(&[0xB0, 64, 40]), none, "on its way down");
+        assert_eq!(presses(&[0xB0, 64, 64]), ["looper.stop"]);
+        assert_eq!(presses(&[0xB0, 64, 127]), none, "still down");
+        assert_eq!(presses(&[0xB0, 64, 90]), none, "on its way up");
+        // The same controller on another channel is another pedal.
+        assert_eq!(presses(&[0xB1, 64, 127]), ["looper.loop_2"]);
+        assert_eq!(presses(&[0xB2, 64, 127]), none, "not learned");
+        assert_eq!(presses(&[0xB0, 65, 127]), none, "another controller");
+        assert_eq!(presses(&[0xB0, 64, 63]), none, "a release");
+        assert_eq!(presses(&[0xB0, 64, 0]), none);
+        assert_eq!(presses(&[0xB1, 64, 0]), none);
+    }
+}
+
+/// Looper plan Task 10: the message's own time, however late it is handled.
+#[test]
+fn a_learned_command_says_when_its_message_came() {
+    let _g = serial();
+    let s = Session::new_demo().unwrap();
+    s.focus_surfaces().unwrap();
+    learn(&s, "looper.loop_1", &[0x99, 36, 100]);
+    asked(&s);
+    let came = vizdaw_ffi::clock::now_ns();
+    assert!(debug_input_at("Pedal", &[0x99, 36, 100], came));
+    assert!(debug_input_at("Pedal", &[0x89, 36, 0], came + 1));
+    assert!(debug_input_at("Pedal", &[0x99, 36, 100], came + 2));
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    let id = || "looper.loop_1".to_owned();
+    assert_eq!(asked(&s), [(id(), Some(came)), (id(), Some(came + 2))]);
+}
+
+/// Looper plan Task 10: a control learned again is as down as it was heard
+/// last, not as its old command left it.
+#[test]
+fn a_control_learned_again_does_not_miss_its_next_press() {
+    let _g = serial();
+    let s = Session::new_demo().unwrap();
+    s.focus_surfaces().unwrap();
+    // A latching pedal: on, then learned with the push that turns it off.
+    learn(&s, "looper.stop", &[0xB0, 64, 127]);
+    learn(&s, "looper.stop", &[0xB0, 64, 0]);
+    asked(&s);
+    s.inject_midi("Pedal".into(), vec![0xB0, 64, 127]).unwrap();
+    assert_eq!(asked(&s).len(), 1, "the next push is a press");
+    // A fine control that sends its low byte first, near its bottom.
+    learn_command("looper.loop_1".into()).unwrap();
+    for bytes in [[0xB0, 36, 100], [0xB0, 4, 0]] {
+        s.inject_midi("Pedal".into(), bytes.to_vec()).unwrap();
+    }
+    debug_advance(301);
+    asked(&s);
+    for bytes in [[0xB0, 4, 127], [0xB0, 36, 0]] {
+        s.inject_midi("Pedal".into(), bytes.to_vec()).unwrap();
+    }
+    assert_eq!(asked(&s).len(), 1, "the next push is a press");
+}
+
+/// Step sequencer plan Task 12: sixteen pads learn the sixteen steps. A
+/// learned pad is a button: it plays no note, so step entry hears none.
+#[test]
+fn sixteen_learned_pads_ask_for_sixteen_steps() {
+    let _g = serial();
+    let s = Session::new_demo().unwrap();
+    s.focus_surfaces().unwrap();
+    let ids: Vec<String> = (1..=16).map(|n| format!("pattern.step_{n}")).collect();
+    let pads = 36u8..;
+    for (id, pad) in ids.iter().zip(pads.clone()) {
+        learn(&s, id, &[0x99, pad, 100]);
+    }
+    assert_eq!(command_maps().len(), 16);
+    asked(&s);
+    let entry = vizdaw_ffi::NoteInput::new();
+    for (id, pad) in ids.iter().zip(pads) {
+        for bytes in [[0x99, pad, 90], [0x89, pad, 0]] {
+            s.inject_midi("Pedal".into(), bytes.to_vec()).unwrap();
+            entry.inject_from("Pedal".into(), bytes.to_vec()).unwrap();
+        }
+        let ran: Vec<String> = asked(&s).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ran, [id.as_str()], "once, when it goes down");
+    }
+    assert_eq!(entry.take().unwrap(), [], "no note");
+    // A pad that is not learned, and the same pad of another device, play.
+    entry
+        .inject_from("Pedal".into(), vec![0x99, 60, 90])
+        .unwrap();
+    entry
+        .inject_from("Keys".into(), vec![0x99, 36, 90])
+        .unwrap();
+    let heard: Vec<u8> = entry.take().unwrap().iter().map(|n| n.pitch).collect();
+    assert_eq!(heard, [60, 36]);
 }

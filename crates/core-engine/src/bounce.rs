@@ -8,18 +8,22 @@
 //! Nothing here runs on a real-time thread: `bounce` drives
 //! [`OfflineBackend::block`] itself and reads the taps between blocks.
 
-use crate::backend::{MidiOut, MidiPortInfo};
+use crate::backend::{BlockInfo, MidiOut, MidiPortInfo};
 use crate::engine::{Engine, SinkFactory};
 use crate::error::{BackendError, EngineError};
+use crate::metronome::BeatGrid;
 use crate::offline::OfflineBackend;
 use crate::render::Sink;
-use crate::schedule::{TargetIdx, TargetKind};
+use crate::schedule::{TargetIdx, TargetKind, TempoTable};
 use crate::transport::PlayState;
 use core_model::ids::StripId;
 use core_model::mixer::{Mixer, Output};
+use core_model::sequence::Sequence;
 use core_model::time::Tick;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+pub use crate::render::StemPoint;
 
 /// −96 dBFS (Ruling 4).
 pub const TAIL_THRESHOLD: f32 = 1.584_893_2e-5;
@@ -67,14 +71,30 @@ impl HeardStem {
     }
 }
 
+/// What an insert that needs exact wraps is told in the first block of a Play
+/// from the start of `s`, bar 1, at `sample_rate`: a range that begins
+/// elsewhere takes its loops' places from it.
+pub fn song_start(s: &Sequence, sample_rate: f64) -> BlockInfo {
+    let tempo = TempoTable::build(&s.tempo, -s.start_offset, sample_rate);
+    let info = BlockInfo {
+        playing: true,
+        ..BlockInfo::default()
+    };
+    let frame = tempo.tick_to_frame(Tick(0));
+    BeatGrid::build(&s.meter).told(&tempo, frame, sample_rate, info)
+}
+
 /// What to bounce.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BounceSpec {
     /// Render the mix (source 0 when set).
     pub mix: bool,
-    /// Strips whose post-fader output is a stem, before mute and solo
+    /// Strips whose output at `stem_point` is a stem, before mute and solo
     /// (export to files, Ruling 5), in order (after the mix).
     pub stems: Vec<StripId>,
+    /// Where `stems` are read; the mix and `heard_stems` are always read
+    /// after the fader.
+    pub stem_point: StemPoint,
     /// Stems gated as heard (Add to project, Ruling 5), in order (after `stems`).
     pub heard_stems: Vec<HeardStem>,
     /// The range's start.
@@ -83,6 +103,43 @@ pub struct BounceSpec {
     pub end: Tick,
     /// The longest tail, in frames.
     pub tail_cap: u64,
+    /// The tail is always `tail_cap` long, and handed on whole: silence
+    /// longer than [`TAIL_QUIET_SECONDS`] does not end it.
+    pub to_cap: bool,
+}
+
+/// Where a render must run to for a part that ends at `last_end`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window {
+    /// The render's end: the song plays to here, under the part's tail.
+    pub play_end: Tick,
+    /// The frames of tail left after it, with the song stopped.
+    pub tail_cap: u64,
+}
+
+/// The window for a part that ends at `last_end` in a song that ends at
+/// `song_end`, with a tail of at most `cap` frames: the song runs on under
+/// the tail, so a key still ducks it, and only what is left of `cap` past
+/// the song's end rings with the transport stopped. `play_end` is the last
+/// whole tick within the limit; the frames left to it stay in `tail_cap`.
+pub fn window(tempo: &TempoTable, last_end: Tick, song_end: Tick, cap: u64) -> Window {
+    let limit = tempo.tick_to_frame(last_end).saturating_add(cap);
+    let song_end = song_end.max(last_end);
+    let play_end = if tempo.tick_to_frame(song_end) <= limit {
+        song_end
+    } else {
+        // The nearest tick, so at most half a tick past the limit.
+        let near = tempo.frame_to_tick(limit).clamp(last_end, song_end);
+        if near > last_end && tempo.tick_to_frame(near) > limit {
+            near - Tick(1)
+        } else {
+            near
+        }
+    };
+    Window {
+        play_end,
+        tail_cap: limit.saturating_sub(tempo.tick_to_frame(play_end)),
+    }
 }
 
 /// What a bounce rendered.
@@ -199,10 +256,11 @@ pub fn bounce(
     }
     let block = block.clamp(1, engine.config().max_frames.max(1));
     out.reserve(block);
-    let mut strips: Vec<StripId> = spec.stems.clone();
+    let mut strips: Vec<(StripId, StemPoint)> =
+        spec.stems.iter().map(|s| (*s, spec.stem_point)).collect();
     for h in &spec.heard_stems {
-        strips.push(h.strip);
-        strips.extend(h.chain.iter().copied());
+        strips.push((h.strip, StemPoint::Post));
+        strips.extend(h.chain.iter().map(|s| (*s, StemPoint::Post)));
     }
     // Master is always tapped, also for the mix alone.
     out.renderer_mut()
@@ -282,7 +340,10 @@ fn render(
             resolved = true;
             // The sources, resolved once against the first playing block's
             // taps and arrivals (the graph does not change in a bounce).
-            let find = |s: StripId| taps.iter().position(|t| t.strip == s);
+            let find = |s: StripId, point: StemPoint| {
+                taps.iter().position(|t| t.strip == s && t.point == point)
+            };
+            let post = |s: StripId| find(s, StemPoint::Post);
             let arrival = |k: Option<usize>| k.and_then(|k| taps.get(k)).map_or(0, |t| t.arrival);
             let gate_arrival =
                 |k: Option<usize>| k.and_then(|k| taps.get(k)).map_or(0, |t| t.gate_arrival);
@@ -302,10 +363,10 @@ fn render(
                 add(Some(0), vec![Some(0)]);
             }
             for s in &spec.stems {
-                add(find(*s), Vec::new());
+                add(find(*s, spec.stem_point), Vec::new());
             }
             for h in &spec.heard_stems {
-                add(find(h.strip), h.chain.iter().map(|s| find(*s)).collect());
+                add(post(h.strip), h.chain.iter().map(|s| post(*s)).collect());
             }
             ahead = sources
                 .iter()
@@ -367,7 +428,7 @@ fn render(
                 *f = if on { (l, r) } else { (0.0, 0.0) };
                 loud |= f.0.abs() >= TAIL_THRESHOLD || f.1.abs() >= TAIL_THRESHOLD;
             }
-            if t < range {
+            if t < range || spec.to_cap {
                 for (s, f) in sources.iter_mut().zip(&frame) {
                     s.out.0.push(f.0);
                     s.out.1.push(f.1);
@@ -389,7 +450,8 @@ fn render(
                 quiet += 1;
             }
             next_t += 1;
-            if next_t >= range && (next_t - range >= spec.tail_cap || quiet >= quiet_need) {
+            let quiet = !spec.to_cap && quiet >= quiet_need;
+            if next_t >= range && (next_t - range >= spec.tail_cap || quiet) {
                 done = true;
             }
         }
@@ -406,7 +468,11 @@ fn render(
         progress((handed as f64 / total).min(1.0) as f32);
     }
     progress(1.0);
-    let tail = last_loud.min(spec.tail_cap);
+    let tail = if spec.to_cap {
+        spec.tail_cap
+    } else {
+        last_loud.min(spec.tail_cap)
+    };
     Ok(BounceStats {
         frames: range + tail,
         range,

@@ -469,3 +469,215 @@ fn a_lead_cap_leaves_the_rest_to_a_delay() {
         plan(&g, MAX).unwrap()
     );
 }
+
+/// An edge from port `port` of insert `insert` of strip `from`.
+fn port(from: usize, insert: u16, port: u16) -> InputSpec {
+    InputSpec {
+        tap: Tap::Insert { insert, port },
+        ..input(from)
+    }
+}
+
+fn fed_by(inputs: Vec<InputSpec>, inserts: Vec<InsertSpec>) -> NodeSpec {
+    let mut s = StripSpec::new(None);
+    s.inputs = inputs;
+    s.inserts = inserts;
+    NodeSpec::Strip(s)
+}
+
+/// A channel with `inserts` that feeds master, and so does port 0 of its
+/// insert `at`.
+fn tapped(inserts: &[u32], at: u16) -> GraphSpec {
+    let inserts = inserts.iter().map(|l| ins(*l)).collect();
+    GraphSpec {
+        nodes: vec![
+            strip(&[], inserts),
+            fed_by(vec![input(0), port(0, at, 0)], vec![]),
+        ],
+        master: 1,
+    }
+}
+
+/// A tap is ready when its insert is: before the later ones, after its own
+/// delay and those before it.
+#[test]
+fn an_insert_tap_is_ready_at_its_insert() {
+    for (inserts, at, delay) in [
+        (&[100, 0, 300][..], 1, 300),
+        (&[100, 0, 300], 0, 300),
+        (&[100, 300, 0], 2, 0),
+        (&[100, 40, 300], 1, 300),
+        (&[100, 40, 300], 0, 340),
+    ] {
+        let p = plan(&tapped(inserts, at), MAX).unwrap();
+        let total = inserts.iter().map(|l| u64::from(*l)).sum::<u64>();
+        assert_eq!(p.latency, total, "{inserts:?} at {at}");
+        assert_eq!(p.input_delays[1], vec![0, delay], "{inserts:?} at {at}");
+    }
+}
+
+#[test]
+fn an_insert_tap_into_a_late_bus() {
+    let with = |bus: u32| GraphSpec {
+        nodes: vec![
+            strip(&[], vec![ins(100), ins(0), ins(300)]),
+            fed_by(vec![port(0, 1, 0)], vec![ins(bus)]),
+            strip(&[0, 1], vec![]),
+        ],
+        master: 2,
+    };
+    let p = plan(&with(200), MAX).unwrap();
+    assert_eq!((p.latency, p.t_in[1], p.t_out[1]), (400, 100, 300));
+    assert_eq!(p.input_delays[1], vec![0]);
+    assert_eq!(p.input_delays[2], vec![0, 100]);
+    // A bus later than the channel's own rest delays the channel.
+    let p = plan(&with(500), MAX).unwrap();
+    assert_eq!(p.latency, 600);
+    assert_eq!(p.input_delays[2], vec![200, 0]);
+}
+
+/// 0 the channel (100, the tap, 300), 1 the key (`key` late), 2 a bus fed
+/// by the tap alone, with 50 and then an insert that listens to the key.
+#[test]
+fn an_insert_tap_as_the_only_way_to_a_strip_with_a_sidechain() {
+    let with = |key: u32, from: InputSpec| {
+        let mut duck = ins(0);
+        duck.sidechain = Some(from);
+        GraphSpec {
+            nodes: vec![
+                strip(&[], vec![ins(100), ins(0), ins(300)]),
+                strip(&[], vec![ins(key)]),
+                fed_by(vec![port(0, 1, 0)], vec![ins(50), duck]),
+                strip(&[2], vec![]),
+            ],
+            master: 3,
+        }
+    };
+    let p = plan(&with(0, input(1)), MAX).unwrap();
+    assert_eq!((p.t_in[2], p.latency), (100, 150));
+    assert_eq!(p.input_delays[2], vec![0]);
+    assert_eq!(p.sidechain_delays[2], vec![0, 150]);
+    // A late key holds the tap back.
+    let p = plan(&with(400, input(1)), MAX).unwrap();
+    assert_eq!((p.t_in[2], p.latency), (350, 400));
+    assert_eq!(p.input_delays[2], vec![250]);
+    assert_eq!(p.sidechain_delays[2], vec![0, 0]);
+    // The key can be a tap too: the other port, ready with the first.
+    let p = plan(&with(0, port(0, 1, 1)), MAX).unwrap();
+    assert_eq!((p.t_in[2], p.latency), (100, 150));
+    assert_eq!(p.sidechain_delays[2], vec![0, 50]);
+}
+
+/// 0 Regions → 1 a channel with `inserts`, port 0 of its insert `at` → 2 a
+/// bus with `bus`; both → 4 master, and 3 an instrument of `elsewhere`.
+fn looped(inserts: &[u32], at: u16, bus: u32, elsewhere: u32) -> GraphSpec {
+    GraphSpec {
+        nodes: vec![
+            regions(),
+            strip(&[0], inserts.iter().map(|l| ins(*l)).collect()),
+            fed_by(vec![port(1, at, 0)], vec![ins(bus)]),
+            NodeSpec::Instrument {
+                target: TargetIdx(0),
+                latency: elsewhere,
+                outputs: 1,
+            },
+            strip(&[1, 2, 3], vec![]),
+        ],
+        master: 4,
+    }
+}
+
+/// What the way through the tap needs is not there to read ahead by.
+#[test]
+fn a_loop_into_a_late_bus_limits_the_lead() {
+    let p = plan(&looped(&[0], 0, 500, 0), MAX).unwrap();
+    assert_eq!((p.latency, p.leads[0]), (500, 0));
+    assert_eq!(p.input_delays[4], vec![500, 0, 500]);
+    let p = plan(&looped(&[0], 0, 200, 500), MAX).unwrap();
+    assert_eq!((p.latency, p.leads[0]), (500, 300));
+    assert_eq!(p.input_delays[4], vec![200, 0, 0]);
+}
+
+#[test]
+fn a_loop_after_a_delay_limits_the_lead_by_both() {
+    let p = plan(&looped(&[100, 0], 1, 200, 500), MAX).unwrap();
+    assert_eq!((p.latency, p.leads[0]), (500, 200));
+    assert_eq!(p.input_delays[4], vec![200, 0, 0]);
+    // What comes after the tap is on the channel's own way only.
+    let p = plan(&looped(&[100, 0, 50], 1, 200, 500), MAX).unwrap();
+    assert_eq!((p.latency, p.leads[0]), (500, 200));
+    let p = plan(&looped(&[100, 0, 350], 1, 200, 500), MAX).unwrap();
+    assert_eq!((p.latency, p.leads[0]), (500, 50));
+    // A tap is a way to master where the channel has no other.
+    let mut only = looped(&[100, 0, 350], 1, 200, 500);
+    if let NodeSpec::Strip(s) = &mut only.nodes[4] {
+        s.inputs.remove(0);
+    }
+    let p = plan(&only, MAX).unwrap();
+    assert_eq!((p.latency, p.leads[0]), (500, 200));
+}
+
+#[test]
+fn an_insert_tap_changes_the_shape() {
+    let with = |taps: &[InputSpec]| {
+        let mut inputs = vec![input(0)];
+        inputs.extend_from_slice(taps);
+        GraphSpec {
+            nodes: vec![strip(&[], vec![ins(0), ins(0)]), fed_by(inputs, vec![])],
+            master: 1,
+        }
+    };
+    let out = |k| InputSpec {
+        tap: Tap::Out(k),
+        ..input(0)
+    };
+    let shapes = [
+        with(&[]),
+        with(&[port(0, 0, 0)]),
+        with(&[port(0, 0, 1)]),
+        with(&[port(0, 1, 0)]),
+        with(&[port(0, 1, 1)]),
+        with(&[port(0, 0, 0), port(0, 0, 1)]),
+        with(&[port(0, 0, 2)]),
+        with(&[out(2)]),
+        with(&[out(u16::MAX)]),
+    ]
+    .map(|g| g.shape());
+    for (i, a) in shapes.iter().enumerate() {
+        for (k, b) in shapes.iter().enumerate() {
+            assert_eq!(a == b, i == k, "{i} and {k}");
+        }
+    }
+    let quiet = InputSpec {
+        gain: 0.0,
+        ..port(0, 0, 0)
+    };
+    assert_eq!(with(&[quiet]).shape(), shapes[1], "a gain is no structure");
+}
+
+#[test]
+fn a_tap_at_an_insert_or_port_that_is_not_there_is_refused() {
+    let refused = |g: GraphSpec, insert, port| {
+        let node = 0;
+        let want = PlanError::BadTap { node, insert, port };
+        assert_eq!(plan(&g, MAX), Err(want));
+    };
+    refused(tapped(&[0, 0], 2), 2, 0);
+    refused(tapped(&[], 0), 0, 0);
+    let mut g = tapped(&[0], 0);
+    if let NodeSpec::Strip(s) = &mut g.nodes[1] {
+        s.inputs[1] = port(0, 0, 2);
+    }
+    refused(g.clone(), 0, 2);
+    // As a key, too, and at what has no inserts.
+    if let NodeSpec::Strip(s) = &mut g.nodes[1] {
+        s.inputs.pop();
+        let mut key = ins(0);
+        key.sidechain = Some(port(0, 1, 0));
+        s.inserts.push(key);
+    }
+    refused(g, 1, 0);
+    let mut g = tapped(&[0], 0);
+    g.nodes[0] = regions();
+    refused(g, 0, 0);
+}

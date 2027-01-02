@@ -1584,8 +1584,8 @@ channel.
      the strip's popup reads Latch (Settings › Automation's After Write).
      Trim on a strip with a fader ramp: moving the fader up 3 dB raises the
      whole ramp under it by 3 dB, keeping its shape.
-169. Automation menu: with two strips selected, Automation › Selected
-     Strips › Write sets both (one step); with none selected it is dimmed.
+169. Track › Automation: with two strips selected, Write under Selected
+     Strips sets both (one step); with none selected it is dimmed.
      Suspend Automation (checked) makes every strip play as Read: Off
      strips play their automation again and nothing is written; uncheck it.
 170. Settings › Automation: After Write (Off, Read, Touch, Latch, Trim),
@@ -1810,8 +1810,8 @@ you should see; report anything else, and every value step 198 asks for.
      popover's Count-in reads 1 bar (or the bars it had before), and the
      button lights; press it again: Count-in reads off and the light goes
      dark. Set Count-in to 2 bars in the record popover: the button lights
-     within 2 s. Press Automation: Automation › Suspend Automation is
-     checked and the button lights; press again: unchecked, dark; choose
+     within 2 s. Press Automation: Track › Automation › Suspend Automation
+     is checked and the button lights; press again: unchecked, dark; choose
      the menu item: the light follows. Metro and Quantize stay dark and do
      nothing. Turning the 4-D encoder in its transport function moves the
      position by sixteenths.

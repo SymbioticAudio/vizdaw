@@ -1,5 +1,9 @@
 //! Manual search: matching, ranking, excerpts, odd input.
-use core_control::manual::{EXCERPT_CHARS, LIMIT_MAX, page, search};
+use core_control::manual::{
+    EXCERPT_CHARS, LIMIT_MAX, is_hidden, page, pages, search, search_beside,
+};
+use core_control::pattern;
+use core_control::registry::InSong;
 
 fn section_text(h: &core_control::manual::Hit) -> String {
     let p = page(h.page).expect("page");
@@ -117,4 +121,30 @@ fn ellipsis_marks_a_cut_end() {
             assert!(full.ends_with(body) || full.contains(body), "{h:?}");
         }
     }
+}
+
+/// While patterns are not offered, Help tells of them only beside a song
+/// that has one.
+#[test]
+fn the_step_editors_page_shows_only_beside_a_pattern() {
+    let found = |in_song| {
+        let hits = search_beside("pattern.set_steps", LIMIT_MAX, in_song);
+        hits.iter().any(|h| h.page == "step-editor")
+    };
+    let beside = InSong { pattern: true };
+    assert!(found(beside) && found(InSong::ALL));
+    assert_eq!(found(InSong::default()), pattern::OFFERED);
+    let hits = search("pattern.set_steps", LIMIT_MAX);
+    assert_eq!(hits.is_empty(), !pattern::OFFERED);
+    let hidden: Vec<&str> = pages()
+        .iter()
+        .filter(|p| is_hidden(p, InSong::default()))
+        .map(|p| p.slug)
+        .collect();
+    let want: &[&str] = if pattern::OFFERED {
+        &[]
+    } else {
+        &["step-editor"]
+    };
+    assert_eq!(hidden, want);
 }

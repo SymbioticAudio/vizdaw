@@ -9,6 +9,7 @@ use crate::error::{ModelError, Result};
 use crate::event::{EventBody, EventSpec, LoopCount};
 use crate::ids::{AnyId, EventId, SeqId};
 use crate::lane::LaneInput;
+use crate::midi_region::check_home;
 use crate::time::Tick;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -282,6 +283,7 @@ pub fn check_event_fields(doc: &Document, ev: &EventSpec) -> Result<()> {
             length,
             name,
             loop_count,
+            pattern,
             ..
         } => {
             need(length.0 >= 1, "region.length", length.0)?;
@@ -291,6 +293,14 @@ pub fn check_event_fields(doc: &Document, ev: &EventSpec) -> Result<()> {
             }
             if let LoopCount::Count(n) = loop_count {
                 need((1..=MAX_LOOPS).contains(n), "region.loop_count", n)?;
+            }
+            if let Some(p) = pattern {
+                p.check(*length)?;
+                for d in p.rows.iter().filter_map(|r| r.dest) {
+                    if !doc.instruments().contains_key(&d) {
+                        return Err(ModelError::UnknownId(AnyId::Dest(d)));
+                    }
+                }
             }
         }
         EventBody::Automation { value, shape, .. } => {
@@ -522,6 +532,13 @@ pub fn validate(doc: &Document) -> Vec<String> {
                         push(Err(ModelError::range("counters.event", e.id)), &ectx);
                     }
                     push(check_event_fields(doc, &e.spec()), &ectx);
+                    // Copies of a pattern share their rows' IDs.
+                    for r in e.pattern().into_iter().flat_map(|p| &p.rows) {
+                        if r.id.0 >= c.step_row {
+                            push(Err(ModelError::range("step_row.id", r.id)), &ectx);
+                        }
+                    }
+                    push(check_home(doc, e), &ectx);
                 }
             }
         }
@@ -530,6 +547,7 @@ pub fn validate(doc: &Document) -> Vec<String> {
         p.push(ModelError::Cycle { path }.to_string());
     }
     p.extend(crate::mixer_rules::mixer_problems(doc));
+    p.extend(crate::looper::problems(doc));
     p.extend(crate::learn::problems(&doc.settings().learn));
     p.extend(crate::crossfade::problems(doc));
     p

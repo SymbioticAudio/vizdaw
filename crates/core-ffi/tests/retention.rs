@@ -11,7 +11,7 @@ use core_model::history::Timestamp;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use vizdaw_ffi::{JobStateRow, Session};
+use vizdaw_ffi::{ImportTargetRow, InPlaceRequestRow, JobStateRow, Session};
 
 fn caf(path: &Path, frames: usize, value: f32) -> PathBuf {
     if let Some(d) = path.parent() {
@@ -27,16 +27,7 @@ fn import(s: &Arc<Session>, path: &Path) {
     let id = s
         .import_audio(vec![path.display().to_string()], None)
         .unwrap();
-    let until = Instant::now() + common::wait_limit();
-    loop {
-        let j = s.job(id).unwrap();
-        if j.state != JobStateRow::Running {
-            assert_eq!(j.state, JobStateRow::Done, "{j:?}");
-            return;
-        }
-        assert!(Instant::now() < until);
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait(s, id);
 }
 
 /// An untitled session with its own trash folder, saved as `P.vizdaw`
@@ -358,4 +349,76 @@ fn a_file_renamed_to_another_case_stays() {
     assert!(problems(&s).is_empty());
     s.close().unwrap();
     assert!(pkg.join("Media/Kick.caf").is_file(), "close keeps it too");
+}
+
+/// A saved song with one audio track, bounced in place, and the new file.
+fn bounced(dir: &Path) -> (Arc<Session>, PathBuf, PathBuf) {
+    let (s, pkg, trash) = saved(dir, &[]);
+    let seq = s.snapshot().unwrap().sequences[0].id;
+    let old: Vec<u64> = s.lanes(seq).unwrap().iter().map(|l| l.id).collect();
+    let file = caf(&dir.join("src/Vox.caf"), 4_800, 0.25);
+    let target = ImportTargetRow {
+        seq,
+        lane: None,
+        tick: 0,
+    };
+    let id = s.import_audio(vec![file.display().to_string()], Some(target));
+    wait(&s, id.unwrap());
+    s.save().unwrap();
+    let lanes = s.lanes(seq).unwrap();
+    let lane = lanes.iter().find(|l| !old.contains(&l.id)).unwrap().id;
+    let r = InPlaceRequestRow {
+        seq,
+        lanes: vec![lane],
+        regions: vec![],
+    };
+    let id = s.bounce_in_place(r, false).unwrap();
+    wait(&s, id);
+    assert_eq!(s.lanes(seq).unwrap().len(), lanes.len() + 1);
+    let media = s.media().unwrap();
+    assert_eq!(media.len(), 2);
+    let file = pkg.join(&media[1].path);
+    assert!(file.is_file());
+    (s, file, trash)
+}
+
+fn wait(s: &Session, id: u64) {
+    let until = Instant::now() + common::wait_limit();
+    loop {
+        let j = s.job(id).unwrap();
+        if j.state != JobStateRow::Running {
+            assert_eq!(j.state, JobStateRow::Done, "{j:?}");
+            return;
+        }
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn undo_save_redo_keeps_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, file, trash) = bounced(dir.path());
+    s.undo().unwrap();
+    assert_eq!(s.media().unwrap().len(), 1);
+    s.save().unwrap();
+    assert!(file.is_file());
+    s.redo().unwrap();
+    s.save().unwrap();
+    let media = s.media().unwrap();
+    assert_eq!(media.len(), 2);
+    assert!(media.iter().all(|m| m.offline.is_none()), "{media:?}");
+    s.close().unwrap();
+    assert!(file.is_file() && !trash.exists());
+}
+
+#[test]
+fn undo_save_close_moves_it_to_the_trash() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, file, trash) = bounced(dir.path());
+    s.undo().unwrap();
+    s.save().unwrap();
+    s.close().unwrap();
+    assert!(!file.exists());
+    assert!(trash.join(file.file_name().unwrap()).is_file());
 }

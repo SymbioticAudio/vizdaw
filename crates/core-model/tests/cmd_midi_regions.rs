@@ -475,6 +475,7 @@ fn riff() -> (Document, EventId, [EventId; 4]) {
             name: Some("Riff".into()),
             loop_count: LoopCount::Count(1),
             fill_cap: None,
+            pattern: None,
         },
     );
     spec.mute = true;
@@ -511,6 +512,7 @@ fn split_moves_later_events_right_and_shortens_crossing_notes() {
             name: Some("Riff".into()),
             loop_count: LoopCount::Count(1),
             fill_cap: None,
+            pattern: None,
         }
     );
     assert_eq!(
@@ -609,6 +611,7 @@ fn split_of_a_looped_region_is_refused_with_words() {
                 name: None,
                 loop_count: count,
                 fill_cap: None,
+                pattern: None,
             },
         );
         let (next, ids) = insert(&d, L0, vec![spec]);
@@ -1784,6 +1787,7 @@ fn named_region(tick: i64, length: i64, name: &str, cap: Option<i64>) -> EventSp
             name: Some(name.into()),
             loop_count: LoopCount::Count(1),
             fill_cap: cap.map(Tick),
+            pattern: None,
         },
     )
 }
@@ -1883,6 +1887,7 @@ fn join_spans_and_takes_all_events() {
             name: Some("A".into()),
             loop_count: LoopCount::Count(1),
             fill_cap: None,
+            pattern: None,
         },
         "the earliest start to the latest end, A's name, no fill cap"
     );

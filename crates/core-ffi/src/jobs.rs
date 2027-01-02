@@ -46,6 +46,10 @@ pub enum JobKindRow {
     ImportAaf,
     /// Import a folder of stems as a new project (stems import, Task 5).
     ImportStems,
+    /// Put a loop on new tracks (To Track).
+    LoopToTrack,
+    /// Bounce in Place.
+    BounceInPlace,
 }
 
 /// Where a job is.
@@ -72,7 +76,7 @@ pub struct JobRow {
     pub progress: f32,
     /// State.
     pub state: JobStateRow,
-    /// Why it failed.
+    /// Why it failed; or what a job that still runs waits for.
     pub message: Option<String>,
     /// Files that failed while the rest went on ("name: why").
     pub problems: Vec<String>,
@@ -231,6 +235,23 @@ pub enum Work {
         /// none (`"Cancelled"`: it was cancelled).
         result: Result<Box<crate::stems::StemsImported>, String>,
     },
+    /// Loop to Track.
+    LoopToTrack {
+        /// What is to be made.
+        plan: Box<crate::loop_to_track::Plan>,
+        /// A file for each track, or why there are none.
+        files: Result<Vec<Imported>, String>,
+    },
+    /// Bounce in Place.
+    BounceInPlace {
+        /// What was bounced.
+        plan: Box<crate::bounce_in_place::InPlacePlan>,
+        /// A file for each channel that sounded, or why there are none.
+        files: Result<Vec<crate::bounce_in_place::Made>, String>,
+        /// What else to say: plug-ins that could not load, a disk that fell
+        /// behind.
+        problems: Vec<String>,
+    },
     /// Cancelled before it finished (whatever it wrote is removed).
     Cancelled,
 }
@@ -254,6 +275,8 @@ impl Work {
             Work::ImportProject { result, .. } => result.is_ok(),
             Work::ImportAaf { result, .. } => result.is_ok(),
             Work::ImportStems { result, .. } => result.is_ok(),
+            Work::LoopToTrack { files, .. } => files.is_ok(),
+            Work::BounceInPlace { files, .. } => files.is_ok(),
             // A merge is never swapped in while the song records: it fails
             // at once, in words of its own.
             Work::MergeDawproject { .. }
@@ -298,8 +321,11 @@ struct Job {
     progress: Arc<AtomicU32>,
     cancel: Arc<AtomicBool>,
     thread: Option<JoinHandle<Work>>,
-    /// Its work, while that waits for a recording to end.
+    /// Its work, while that waits for a recording or for automation that is
+    /// being written.
     waits: Option<Work>,
+    /// What a waiting Bounce in Place says it waits for.
+    waits_for: Option<String>,
     row: Option<JobRow>,
 }
 
@@ -369,6 +395,7 @@ impl Jobs {
                 cancel,
                 thread: Some(thread),
                 waits: None,
+                waits_for: None,
                 row: None,
             },
         );
@@ -396,6 +423,13 @@ impl Jobs {
             .all(|j| j.thread.as_ref().is_none_or(JoinHandle::is_finished))
     }
 
+    /// Whether job `id` is finished and not applied yet.
+    pub fn ready(&self, id: u64) -> bool {
+        self.list.get(&id).is_some_and(|j| {
+            j.waits.is_some() || j.thread.as_ref().is_some_and(JoinHandle::is_finished)
+        })
+    }
+
     /// Holds new and waiting job threads before they start (`true`) or
     /// lets them go (test hook).
     pub fn set_held(&self, on: bool) {
@@ -411,13 +445,24 @@ impl Jobs {
 
     /// The finished jobs' work, to apply (each once; a panicked thread
     /// becomes a failure row at once). While the song `records`, work that
-    /// changes the song waits here, and its job still counts as running.
-    pub fn finished(&mut self, records: bool) -> Vec<Finished> {
+    /// changes the song waits here, and its job still counts as running. So
+    /// does a Bounce in Place while there is something that it waits for.
+    /// `not_ready`: a job that had not finished when the song was asked about
+    /// it. It is left alone until the next time.
+    pub fn finished(
+        &mut self,
+        records: bool,
+        in_place: Option<&str>,
+        not_ready: Option<u64>,
+    ) -> Vec<Finished> {
         let mut out = Vec::new();
-        for (id, j) in self.list.iter_mut() {
+        let list = self.list.iter_mut();
+        for (id, j) in list.filter(|(id, _)| Some(**id) != not_ready) {
+            let why = in_place.filter(|_| j.kind == JobKindRow::BounceInPlace);
+            let hold = records || why.is_some();
             if j.thread.as_ref().is_some_and(JoinHandle::is_finished) {
                 match j.thread.take().map(JoinHandle::join) {
-                    Some(Ok(w)) if records && w.changes_song() => j.waits = Some(w),
+                    Some(Ok(w)) if hold && w.changes_song() => j.waits = Some(w),
                     Some(Ok(work)) => out.push(Finished {
                         id: *id,
                         kind: j.kind,
@@ -439,7 +484,7 @@ impl Jobs {
                 }
             }
             let dropped = j.cancel.load(Ordering::Relaxed);
-            if (dropped || !records)
+            if (dropped || !hold)
                 && let Some(work) = j.waits.take()
             {
                 out.push(Finished {
@@ -450,6 +495,8 @@ impl Jobs {
                     dropped,
                 });
             }
+            let waits = j.waits.is_some();
+            j.waits_for = why.filter(|_| waits).map(Into::into);
         }
         out
     }
@@ -482,7 +529,14 @@ impl Jobs {
         let j = self.list.get(&id)?;
         Some(j.row.clone().unwrap_or_else(|| {
             let p = f32::from_bits(j.progress.load(Ordering::Relaxed));
-            let mut r = row(id, j.kind, JobStateRow::Running, None, vec![], vec![]);
+            let mut r = row(
+                id,
+                j.kind,
+                JobStateRow::Running,
+                j.waits_for.clone(),
+                vec![],
+                vec![],
+            );
             r.progress = p;
             r
         }))
@@ -528,5 +582,25 @@ pub fn row(
         report: None,
         written: Vec::new(),
         merge: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// It may have finished since the song was asked what it waits for.
+    #[test]
+    fn a_bounce_that_was_not_ready_is_left_for_the_next_time() {
+        let mut jobs = Jobs::default();
+        let kind = JobKindRow::BounceInPlace;
+        let id = jobs.spawn(kind, false, |_, _| Work::Cancelled).unwrap();
+        while !jobs.ready(id) {
+            std::thread::yield_now();
+        }
+        assert!(jobs.finished(false, None, Some(id)).is_empty());
+        assert!(jobs.ready(id) && jobs.busy());
+        let taken = jobs.finished(false, None, None);
+        assert_eq!(taken.iter().map(|f| f.id).collect::<Vec<_>>(), [id]);
     }
 }

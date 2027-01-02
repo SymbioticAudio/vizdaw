@@ -359,6 +359,21 @@ impl RegionRun {
         }
     }
 
+    /// Whether device input is heard in path `path`, whose node leads by
+    /// `lead`. // RT
+    pub(crate) fn is_live(&self, path: OutputPathId, lead: u64) -> bool {
+        let Some(m) = self.monitor else {
+            return false;
+        };
+        // SAFETY: `with_monitor`'s contract keeps the routes alive.
+        let Some(routes) = (unsafe { m.routes.as_ref() }) else {
+            return false;
+        };
+        let in_range = self.in_record_range(self.read_frame(lead));
+        let mut routes = routes.iter().take(64);
+        routes.any(|r| r.path == path && r.heard(m.playing, in_range))
+    }
+
     /// Whether read frame `read` lies in the record range. The first
     /// `lead` frames after a roll have no read frame: they count as out of
     /// range, which is what is heard (nothing of the new position has

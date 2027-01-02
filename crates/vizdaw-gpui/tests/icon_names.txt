@@ -12,18 +12,19 @@
 5.10 | text | Bar Readout | 1.1.0 | enabled | -
 5.11 | text | Time Readout | 0:00.000 | enabled | -
 5.12 | textfield | Tempo Readout | 120.00 | enabled | -
-5.13 | textfield | Signature Readout | 4/4 | enabled | -
-5.14 | textfield | Position | 1.1.0 | enabled | -
-5.15 | textfield | Edit In |  | enabled | -
-5.16 | textfield | Edit Out |  | enabled | -
-5.17 | textfield | Loop Start |  | enabled | -
-5.18 | textfield | Loop End |  | enabled | -
-5.19 | group | Main View | - | enabled | -
-5.19.0 | button | Arrange | - | enabled | selected
-5.19.1 | button | Mix | - | enabled | -
-5.20 | button | Left Pane | on | enabled | -
-5.21 | button | Bottom Pane | off | enabled | -
-5.22 | button | Right Pane | off | enabled | -
+5.13 | button | Tap | off | enabled | -
+5.14 | textfield | Signature Readout | 4/4 | enabled | -
+5.15 | textfield | Position | 1.1.0 | enabled | -
+5.16 | textfield | Edit In |  | enabled | -
+5.17 | textfield | Edit Out |  | enabled | -
+5.18 | textfield | Loop Start |  | enabled | -
+5.19 | textfield | Loop End |  | enabled | -
+5.20 | group | Main View | - | enabled | -
+5.20.0 | button | Arrange | - | enabled | selected
+5.20.1 | button | Mix | - | enabled | -
+5.21 | button | Left Pane | on | enabled | -
+5.22 | button | Bottom Pane | off | enabled | -
+5.23 | button | Right Pane | off | enabled | -
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
@@ -83,18 +84,19 @@
 5.10 | text | Bar Readout | 1.1.0 | enabled | -
 5.11 | text | Time Readout | 0:00.000 | enabled | -
 5.12 | textfield | Tempo Readout | 120.00 | enabled | -
-5.13 | textfield | Signature Readout | – | enabled | -
-5.14 | textfield | Position | 1.1.0 | enabled | -
-5.15 | textfield | Edit In |  | enabled | -
-5.16 | textfield | Edit Out |  | enabled | -
-5.17 | textfield | Loop Start |  | enabled | -
-5.18 | textfield | Loop End |  | enabled | -
-5.19 | group | Main View | - | enabled | -
-5.19.0 | button | Arrange | - | enabled | selected
-5.19.1 | button | Mix | - | enabled | -
-5.20 | button | Left Pane | on | enabled | -
-5.21 | button | Bottom Pane | on | enabled | -
-5.22 | button | Right Pane | off | enabled | -
+5.13 | button | Tap | off | enabled | -
+5.14 | textfield | Signature Readout | – | enabled | -
+5.15 | textfield | Position | 1.1.0 | enabled | -
+5.16 | textfield | Edit In |  | enabled | -
+5.17 | textfield | Edit Out |  | enabled | -
+5.18 | textfield | Loop Start |  | enabled | -
+5.19 | textfield | Loop End |  | enabled | -
+5.20 | group | Main View | - | enabled | -
+5.20.0 | button | Arrange | - | enabled | selected
+5.20.1 | button | Mix | - | enabled | -
+5.21 | button | Left Pane | on | enabled | -
+5.22 | button | Bottom Pane | on | enabled | -
+5.23 | button | Right Pane | off | enabled | -
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
@@ -133,18 +135,19 @@
 6.10 | text | Bar Readout | 1.1.0 | enabled | -
 6.11 | text | Time Readout | 0:00.000 | enabled | -
 6.12 | textfield | Tempo Readout | 120.00 | enabled | -
-6.13 | textfield | Signature Readout | 4/4 | enabled | -
-6.14 | textfield | Position | 1.1.0 | enabled | -
-6.15 | textfield | Edit In |  | enabled | -
-6.16 | textfield | Edit Out |  | enabled | -
-6.17 | textfield | Loop Start |  | enabled | -
-6.18 | textfield | Loop End |  | enabled | -
-6.19 | group | Main View | - | enabled | -
-6.19.0 | button | Arrange | - | enabled | selected
-6.19.1 | button | Mix | - | enabled | -
-6.20 | button | Left Pane | on | enabled | -
-6.21 | button | Bottom Pane | on | enabled | -
-6.22 | button | Right Pane | off | enabled | -
+6.13 | button | Tap | off | enabled | -
+6.14 | textfield | Signature Readout | 4/4 | enabled | -
+6.15 | textfield | Position | 1.1.0 | enabled | -
+6.16 | textfield | Edit In |  | enabled | -
+6.17 | textfield | Edit Out |  | enabled | -
+6.18 | textfield | Loop Start |  | enabled | -
+6.19 | textfield | Loop End |  | enabled | -
+6.20 | group | Main View | - | enabled | -
+6.20.0 | button | Arrange | - | enabled | selected
+6.20.1 | button | Mix | - | enabled | -
+6.21 | button | Left Pane | on | enabled | -
+6.22 | button | Bottom Pane | on | enabled | -
+6.23 | button | Right Pane | off | enabled | -
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
@@ -224,18 +227,19 @@
 6.10 | text | Bar Readout | 1.1.0 | enabled | -
 6.11 | text | Time Readout | 0:00.000 | enabled | -
 6.12 | textfield | Tempo Readout | 120.00 | enabled | -
-6.13 | textfield | Signature Readout | 4/4 | enabled | -
-6.14 | textfield | Position | 1.1.0 | enabled | -
-6.15 | textfield | Edit In |  | enabled | -
-6.16 | textfield | Edit Out |  | enabled | -
-6.17 | textfield | Loop Start |  | enabled | -
-6.18 | textfield | Loop End |  | enabled | -
-6.19 | group | Main View | - | enabled | -
-6.19.0 | button | Arrange | - | enabled | selected
-6.19.1 | button | Mix | - | enabled | -
-6.20 | button | Left Pane | on | enabled | -
-6.21 | button | Bottom Pane | on | enabled | -
-6.22 | button | Right Pane | off | enabled | -
+6.13 | button | Tap | off | enabled | -
+6.14 | textfield | Signature Readout | 4/4 | enabled | -
+6.15 | textfield | Position | 1.1.0 | enabled | -
+6.16 | textfield | Edit In |  | enabled | -
+6.17 | textfield | Edit Out |  | enabled | -
+6.18 | textfield | Loop Start |  | enabled | -
+6.19 | textfield | Loop End |  | enabled | -
+6.20 | group | Main View | - | enabled | -
+6.20.0 | button | Arrange | - | enabled | selected
+6.20.1 | button | Mix | - | enabled | -
+6.21 | button | Left Pane | on | enabled | -
+6.22 | button | Bottom Pane | on | enabled | -
+6.23 | button | Right Pane | off | enabled | -
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
@@ -328,18 +332,19 @@
 6.10 | text | Bar Readout | 1.1.0 | enabled | -
 6.11 | text | Time Readout | 0:00.000 | enabled | -
 6.12 | textfield | Tempo Readout | 120.00 | enabled | -
-6.13 | textfield | Signature Readout | 4/4 | enabled | -
-6.14 | textfield | Position | 1.1.0 | enabled | -
-6.15 | textfield | Edit In |  | enabled | -
-6.16 | textfield | Edit Out |  | enabled | -
-6.17 | textfield | Loop Start |  | enabled | -
-6.18 | textfield | Loop End |  | enabled | -
-6.19 | group | Main View | - | enabled | -
-6.19.0 | button | Arrange | - | enabled | selected
-6.19.1 | button | Mix | - | enabled | -
-6.20 | button | Left Pane | on | enabled | -
-6.21 | button | Bottom Pane | on | enabled | -
-6.22 | button | Right Pane | off | enabled | -
+6.13 | button | Tap | off | enabled | -
+6.14 | textfield | Signature Readout | 4/4 | enabled | -
+6.15 | textfield | Position | 1.1.0 | enabled | -
+6.16 | textfield | Edit In |  | enabled | -
+6.17 | textfield | Edit Out |  | enabled | -
+6.18 | textfield | Loop Start |  | enabled | -
+6.19 | textfield | Loop End |  | enabled | -
+6.20 | group | Main View | - | enabled | -
+6.20.0 | button | Arrange | - | enabled | selected
+6.20.1 | button | Mix | - | enabled | -
+6.21 | button | Left Pane | on | enabled | -
+6.22 | button | Bottom Pane | on | enabled | -
+6.23 | button | Right Pane | off | enabled | -
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
@@ -412,18 +417,19 @@
 6.10 | text | Bar Readout | 1.1.0 | enabled | -
 6.11 | text | Time Readout | 0:00.000 | enabled | -
 6.12 | textfield | Tempo Readout | 120.00 | enabled | -
-6.13 | textfield | Signature Readout | 4/4 | enabled | -
-6.14 | textfield | Position | 1.1.0 | enabled | -
-6.15 | textfield | Edit In |  | enabled | -
-6.16 | textfield | Edit Out |  | enabled | -
-6.17 | textfield | Loop Start |  | enabled | -
-6.18 | textfield | Loop End |  | enabled | -
-6.19 | group | Main View | - | enabled | -
-6.19.0 | button | Arrange | - | enabled | selected
-6.19.1 | button | Mix | - | enabled | -
-6.20 | button | Left Pane | on | enabled | -
-6.21 | button | Bottom Pane | on | enabled | -
-6.22 | button | Right Pane | off | enabled | -
+6.13 | button | Tap | off | enabled | -
+6.14 | textfield | Signature Readout | 4/4 | enabled | -
+6.15 | textfield | Position | 1.1.0 | enabled | -
+6.16 | textfield | Edit In |  | enabled | -
+6.17 | textfield | Edit Out |  | enabled | -
+6.18 | textfield | Loop Start |  | enabled | -
+6.19 | textfield | Loop End |  | enabled | -
+6.20 | group | Main View | - | enabled | -
+6.20.0 | button | Arrange | - | enabled | selected
+6.20.1 | button | Mix | - | enabled | -
+6.21 | button | Left Pane | on | enabled | -
+6.22 | button | Bottom Pane | on | enabled | -
+6.23 | button | Right Pane | off | enabled | -
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
@@ -647,6 +653,149 @@
 5.0 | slider | Left Pane Size | 220 points | enabled | -
 5.1 | slider | Bottom Pane Size | 456 points | enabled | -
 
+# Detail: Step Editor
+6.0 | button | Return to Start | - | enabled | -
+6.1 | button | Rewind | - | enabled | -
+6.2 | button | Fast Forward | - | enabled | -
+6.3 | button | Play | - | enabled | -
+6.4 | button | Record | - | enabled | -
+6.5 | button | Loop | off | enabled | -
+6.6 | button | Click | off | disabled | -
+6.7 | button | Click Options | - | disabled | -
+6.8 | button | Record mode: Overdub | on | enabled | -
+6.9 | button | Record Options | Replace or overdub, punch, loop, count-in, pre-roll and MIDI takes | enabled | -
+6.10 | text | Bar Readout | 1.1.0 | enabled | -
+6.11 | text | Time Readout | 0:00.000 | enabled | -
+6.12 | textfield | Tempo Readout | 120.00 | enabled | -
+6.13 | button | Tap | off | enabled | -
+6.14 | textfield | Signature Readout | 4/4 | enabled | -
+6.15 | textfield | Position | 1.1.0 | enabled | -
+6.16 | textfield | Edit In |  | enabled | -
+6.17 | textfield | Edit Out |  | enabled | -
+6.18 | textfield | Loop Start |  | enabled | -
+6.19 | textfield | Loop End |  | enabled | -
+6.20 | group | Main View | - | enabled | -
+6.20.0 | button | Arrange | - | enabled | selected
+6.20.1 | button | Mix | - | enabled | -
+6.21 | button | Left Pane | on | enabled | -
+6.22 | button | Bottom Pane | on | enabled | -
+6.23 | button | Right Pane | off | enabled | -
+0.0 | button | Arrow | - | enabled | selected
+0.1 | button | Pencil | - | enabled | -
+0.2 | button | Eraser | - | enabled | -
+0.3 | button | Split | - | enabled | -
+0.4 | button | Snap | on | enabled | -
+0.5 | button | 1/4 | - | enabled | -
+0.7 | menu | Light | Automatic | enabled | -
+0.8 | button | Follow | on | enabled | -
+0.9 | button | Zoom Out | - | enabled | -
+0.10 | button | Zoom In | - | enabled | -
+1 | group | Track Headers | - | enabled | -
+1.0 | button | MIDI track, Groove, no destination | - | enabled | -
+1.0.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.0.2 | menu | Destination of Groove | ▾ No Destination | enabled | -
+1.0.1 | menu | Input of Groove | No Input | enabled | -
+1.0.3 | button | Automation of Groove | off | enabled | -
+1.0.4 | slider | Groove Height | 48 points | enabled | -
+1.1 | button | MIDI track, Chords, no destination | - | enabled | -
+1.1.0 | button | Input monitoring: Auto (heard while armed and stopped, or recording in range) | Input monitoring: Auto (heard while armed and stopped, or recording in range) | enabled | -
+1.1.2 | menu | Destination of Chords | ▾ No Destination | enabled | -
+1.1.1 | menu | Input of Chords | No Input | enabled | -
+1.1.3 | button | Automation of Chords | off | enabled | -
+1.1.4 | slider | Chords Height | 48 points | enabled | -
+1.2 | button | Add Track | - | enabled | -
+2.0.0 | button | Pattern Beat on Chords, bar 1 | - | enabled | -
+2.0 | group | Arrangement | - | enabled | -
+4.1 | button | Bottom Pane | Step Editor | enabled | -
+4.0.0 | text | Song › Chords, bar 1 | - | enabled | -
+4.0.1 | button | Open in Window | - | enabled | -
+4.0.2 | button | Close Detail Editor | - | enabled | -
+4.0.3.0.0.0 | text | Step Editor | - | enabled | -
+4.0.3.0.0.1 | text | Beat | - | enabled | -
+4.0.3.0.0.2 | text | Rows meet every bar | - | enabled | -
+4.0.3.0.0.3 | text | 120.0 BPM | - | enabled | -
+4.0.3.0.0 | group | Pattern | - | enabled | -
+4.0.3.0.1.1 | text | Bar 1 of 1 is shown below. | - | enabled | -
+4.0.3.0.1.0.0 | button | Show bar 1 | - | enabled | selected
+4.0.3.0.1.0 | group | Pattern in the Song | - | enabled | -
+4.0.3.0.3.0.0.1 | row | Kick | 36 (C2), 16 steps of 1/16, 1 bar | enabled | selected
+4.0.3.0.3.0.0.0 | checkbox | Mute Kick | - | enabled | -
+4.0.3.0.3.0.0.2 | button | Fewer steps in Kick | - | enabled | -
+4.0.3.0.3.0.0.3 | text | Steps in Kick | 16 | enabled | -
+4.0.3.0.3.0.0.4 | button | More steps in Kick | - | enabled | -
+4.0.3.0.3.0.0.5 | menu | Step size of Kick | 1/16 | enabled | -
+4.0.3.0.3.0.0.7 | row | Snare | 38 (D2), 16 steps of 1/16, 1 bar | enabled | -
+4.0.3.0.3.0.0.6 | checkbox | Mute Snare | - | enabled | -
+4.0.3.0.3.0.0.8 | button | Fewer steps in Snare | - | enabled | -
+4.0.3.0.3.0.0.9 | text | Steps in Snare | 16 | enabled | -
+4.0.3.0.3.0.0.10 | button | More steps in Snare | - | enabled | -
+4.0.3.0.3.0.0.11 | menu | Step size of Snare | 1/16 | enabled | -
+4.0.3.0.3.0.1.0 | gridcell | Kick step 1, velocity 100 | on | enabled | selected
+4.0.3.0.3.0.1.1 | gridcell | Kick step 2, off | off | enabled | -
+4.0.3.0.3.0.1.2 | gridcell | Kick step 3, off | off | enabled | -
+4.0.3.0.3.0.1.3 | gridcell | Kick step 4, off | off | enabled | -
+4.0.3.0.3.0.1.4 | gridcell | Kick step 5, off | off | enabled | -
+4.0.3.0.3.0.1.5 | gridcell | Kick step 6, off | off | enabled | -
+4.0.3.0.3.0.1.6 | gridcell | Kick step 7, off | off | enabled | -
+4.0.3.0.3.0.1.7 | gridcell | Kick step 8, off | off | enabled | -
+4.0.3.0.3.0.1.8 | gridcell | Kick step 9, velocity 100 | on | enabled | -
+4.0.3.0.3.0.1.9 | gridcell | Kick step 10, off | off | enabled | -
+4.0.3.0.3.0.1.10 | gridcell | Kick step 11, off | off | enabled | -
+4.0.3.0.3.0.1.11 | gridcell | Kick step 12, off | off | enabled | -
+4.0.3.0.3.0.1.12 | gridcell | Kick step 13, off | off | enabled | -
+4.0.3.0.3.0.1.13 | gridcell | Kick step 14, off | off | enabled | -
+4.0.3.0.3.0.1.14 | gridcell | Kick step 15, off | off | enabled | -
+4.0.3.0.3.0.1.15 | gridcell | Kick step 16, off | off | enabled | -
+4.0.3.0.3.0.1.16 | gridcell | Snare step 1, off | off | enabled | -
+4.0.3.0.3.0.1.17 | gridcell | Snare step 2, off | off | enabled | -
+4.0.3.0.3.0.1.18 | gridcell | Snare step 3, off | off | enabled | -
+4.0.3.0.3.0.1.19 | gridcell | Snare step 4, off | off | enabled | -
+4.0.3.0.3.0.1.20 | gridcell | Snare step 5, velocity 100 | on | enabled | -
+4.0.3.0.3.0.1.21 | gridcell | Snare step 6, off | off | enabled | -
+4.0.3.0.3.0.1.22 | gridcell | Snare step 7, off | off | enabled | -
+4.0.3.0.3.0.1.23 | gridcell | Snare step 8, off | off | enabled | -
+4.0.3.0.3.0.1.24 | gridcell | Snare step 9, off | off | enabled | -
+4.0.3.0.3.0.1.25 | gridcell | Snare step 10, off | off | enabled | -
+4.0.3.0.3.0.1.26 | gridcell | Snare step 11, off | off | enabled | -
+4.0.3.0.3.0.1.27 | gridcell | Snare step 12, off | off | enabled | -
+4.0.3.0.3.0.1.28 | gridcell | Snare step 13, velocity 100 | on | enabled | -
+4.0.3.0.3.0.1.29 | gridcell | Snare step 14, off | off | enabled | -
+4.0.3.0.3.0.1.30 | gridcell | Snare step 15, off | off | enabled | -
+4.0.3.0.3.0.1.31 | gridcell | Snare step 16, off | off | enabled | -
+4.0.3.0.3.0.1.32 | splitter | End of Kick | 16 steps | enabled | -
+4.0.3.0.3.0.1.33 | splitter | End of Snare | 16 steps | enabled | -
+4.0.3.0.3.0.1 | grid | Steps | - | enabled | -
+4.0.3.0.3.1.1 | text | Selected step | Kick step 1, velocity 100 | enabled | -
+4.0.3.0.3.1.0.0 | radio | Velocity | - | enabled | selected
+4.0.3.0.3.1.0.1 | radio | Repeats | - | enabled | -
+4.0.3.0.3.1.0 | radiogroup | Lane shows | - | enabled | -
+4.0.3.0.3.1.2.0 | slider | Velocity of Kick step 1 | 100 | enabled | -
+4.0.3.0.3.1.2.1 | slider | Velocity of Kick step 9 | 100 | enabled | -
+4.0.3.0.3.1.2 | group | Velocity and Repeats | - | enabled | -
+4.0.3.0.3.2.0 | button | Less swing | - | enabled | -
+4.0.3.0.3.2.1 | text | Swing | Straight | enabled | -
+4.0.3.0.3.2.2 | button | More swing | - | enabled | -
+4.0.3.0.3.2.3 | button | Fewer hits | - | enabled | -
+4.0.3.0.3.2.4 | text | Hits to spread | 2 of 16 | enabled | -
+4.0.3.0.3.2.5 | button | More hits | - | enabled | -
+4.0.3.0.3.2.6 | button | Spread | - | enabled | -
+4.0.3.0.3.2.7 | button | Turn | - | enabled | -
+4.0.3.0.3.2.8 | button | Add row | - | enabled | -
+4.0.3.0.3.2.9 | button | Convert to notes | - | enabled | -
+4.0.3.0.2.0.0 | text | 1.1 | - | enabled | -
+4.0.3.0.2.0.1 | text | 1.2 | - | enabled | -
+4.0.3.0.2.0.2 | text | 1.3 | - | enabled | -
+4.0.3.0.2.0.3 | text | 1.4 | - | enabled | -
+4.0.3.2.0 | scrollbar | Rows | - | enabled | -
+4.0.3.0.3 | group | Rows | - | enabled | -
+4.0.3 | group | Step Editor | - | enabled | -
+4 | group | Bottom Pane | - | enabled | -
+3.1 | button | Left Pane | Channel Strip | enabled | -
+3.0.0 | text | Select a track to see its channel strip. | - | enabled | -
+3 | group | Left Pane | - | enabled | -
+5.0 | slider | Left Pane Size | 220 points | enabled | -
+5.1 | slider | Bottom Pane Size | 456 points | enabled | -
+
 # Detail: nothing open
 6.0 | button | Return to Start | - | enabled | -
 6.1 | button | Rewind | - | enabled | -
@@ -661,18 +810,19 @@
 6.10 | text | Bar Readout | 1.1.0 | enabled | -
 6.11 | text | Time Readout | 0:00.000 | enabled | -
 6.12 | textfield | Tempo Readout | 120.00 | enabled | -
-6.13 | textfield | Signature Readout | 4/4 | enabled | -
-6.14 | textfield | Position | 1.1.0 | enabled | -
-6.15 | textfield | Edit In |  | enabled | -
-6.16 | textfield | Edit Out |  | enabled | -
-6.17 | textfield | Loop Start |  | enabled | -
-6.18 | textfield | Loop End |  | enabled | -
-6.19 | group | Main View | - | enabled | -
-6.19.0 | button | Arrange | - | enabled | selected
-6.19.1 | button | Mix | - | enabled | -
-6.20 | button | Left Pane | on | enabled | -
-6.21 | button | Bottom Pane | on | enabled | -
-6.22 | button | Right Pane | off | enabled | -
+6.13 | button | Tap | off | enabled | -
+6.14 | textfield | Signature Readout | 4/4 | enabled | -
+6.15 | textfield | Position | 1.1.0 | enabled | -
+6.16 | textfield | Edit In |  | enabled | -
+6.17 | textfield | Edit Out |  | enabled | -
+6.18 | textfield | Loop Start |  | enabled | -
+6.19 | textfield | Loop End |  | enabled | -
+6.20 | group | Main View | - | enabled | -
+6.20.0 | button | Arrange | - | enabled | selected
+6.20.1 | button | Mix | - | enabled | -
+6.21 | button | Left Pane | on | enabled | -
+6.22 | button | Bottom Pane | on | enabled | -
+6.23 | button | Right Pane | off | enabled | -
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
@@ -722,18 +872,19 @@
 6.10 | text | Bar Readout | 1.1.0 | enabled | -
 6.11 | text | Time Readout | 0:00.000 | enabled | -
 6.12 | textfield | Tempo Readout | 120.00 | enabled | -
-6.13 | textfield | Signature Readout | 4/4 | enabled | -
-6.14 | textfield | Position | 1.1.0 | enabled | -
-6.15 | textfield | Edit In |  | enabled | -
-6.16 | textfield | Edit Out |  | enabled | -
-6.17 | textfield | Loop Start |  | enabled | -
-6.18 | textfield | Loop End |  | enabled | -
-6.19 | group | Main View | - | enabled | -
-6.19.0 | button | Arrange | - | enabled | selected
-6.19.1 | button | Mix | - | enabled | -
-6.20 | button | Left Pane | on | enabled | -
-6.21 | button | Bottom Pane | on | enabled | -
-6.22 | button | Right Pane | off | enabled | -
+6.13 | button | Tap | off | enabled | -
+6.14 | textfield | Signature Readout | 4/4 | enabled | -
+6.15 | textfield | Position | 1.1.0 | enabled | -
+6.16 | textfield | Edit In |  | enabled | -
+6.17 | textfield | Edit Out |  | enabled | -
+6.18 | textfield | Loop Start |  | enabled | -
+6.19 | textfield | Loop End |  | enabled | -
+6.20 | group | Main View | - | enabled | -
+6.20.0 | button | Arrange | - | enabled | selected
+6.20.1 | button | Mix | - | enabled | -
+6.21 | button | Left Pane | on | enabled | -
+6.22 | button | Bottom Pane | on | enabled | -
+6.23 | button | Right Pane | off | enabled | -
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
@@ -811,18 +962,19 @@
 6.10 | text | Bar Readout | 1.1.0 | enabled | -
 6.11 | text | Time Readout | 0:00.000 | enabled | -
 6.12 | textfield | Tempo Readout | 120.00 | enabled | -
-6.13 | textfield | Signature Readout | 4/4 | enabled | -
-6.14 | textfield | Position | 1.1.0 | enabled | -
-6.15 | textfield | Edit In |  | enabled | -
-6.16 | textfield | Edit Out |  | enabled | -
-6.17 | textfield | Loop Start |  | enabled | -
-6.18 | textfield | Loop End |  | enabled | -
-6.19 | group | Main View | - | enabled | -
-6.19.0 | button | Arrange | - | enabled | selected
-6.19.1 | button | Mix | - | enabled | -
-6.20 | button | Left Pane | on | enabled | -
-6.21 | button | Bottom Pane | on | enabled | -
-6.22 | button | Right Pane | off | enabled | -
+6.13 | button | Tap | off | enabled | -
+6.14 | textfield | Signature Readout | 4/4 | enabled | -
+6.15 | textfield | Position | 1.1.0 | enabled | -
+6.16 | textfield | Edit In |  | enabled | -
+6.17 | textfield | Edit Out |  | enabled | -
+6.18 | textfield | Loop Start |  | enabled | -
+6.19 | textfield | Loop End |  | enabled | -
+6.20 | group | Main View | - | enabled | -
+6.20.0 | button | Arrange | - | enabled | selected
+6.20.1 | button | Mix | - | enabled | -
+6.21 | button | Left Pane | on | enabled | -
+6.22 | button | Bottom Pane | on | enabled | -
+6.23 | button | Right Pane | off | enabled | -
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
@@ -882,18 +1034,19 @@
 2.10 | text | Bar Readout | 1.1.0 | enabled | -
 2.11 | text | Time Readout | 0:00.000 | enabled | -
 2.12 | textfield | Tempo Readout | 120.00 | enabled | -
-2.13 | textfield | Signature Readout | 4/4 | enabled | -
-2.14 | textfield | Position | 1.1.0 | enabled | -
-2.15 | textfield | Edit In |  | enabled | -
-2.16 | textfield | Edit Out |  | enabled | -
-2.17 | textfield | Loop Start |  | enabled | -
-2.18 | textfield | Loop End |  | enabled | -
-2.19 | group | Main View | - | enabled | -
-2.19.0 | button | Arrange | - | enabled | -
-2.19.1 | button | Mix | - | enabled | selected
-2.20 | button | Left Pane | off | enabled | -
-2.21 | button | Bottom Pane | off | enabled | -
-2.22 | button | Right Pane | off | enabled | -
+2.13 | button | Tap | off | enabled | -
+2.14 | textfield | Signature Readout | 4/4 | enabled | -
+2.15 | textfield | Position | 1.1.0 | enabled | -
+2.16 | textfield | Edit In |  | enabled | -
+2.17 | textfield | Edit Out |  | enabled | -
+2.18 | textfield | Loop Start |  | enabled | -
+2.19 | textfield | Loop End |  | enabled | -
+2.20 | group | Main View | - | enabled | -
+2.20.0 | button | Arrange | - | enabled | -
+2.20.1 | button | Mix | - | enabled | selected
+2.21 | button | Left Pane | off | enabled | -
+2.22 | button | Bottom Pane | off | enabled | -
+2.23 | button | Right Pane | off | enabled | -
 0.0.4 | text | DSP 0% · peak 0% | - | enabled | -
 0.0.0 | button | Add Bus | - | enabled | -
 0.0.1 | button | Add VCA | - | enabled | -
@@ -1007,18 +1160,19 @@
 2.10 | text | Bar Readout | 1.1.0 | enabled | -
 2.11 | text | Time Readout | 0:00.000 | enabled | -
 2.12 | textfield | Tempo Readout | 120.00 | enabled | -
-2.13 | textfield | Signature Readout | 4/4 | enabled | -
-2.14 | textfield | Position | 1.1.0 | enabled | -
-2.15 | textfield | Edit In |  | enabled | -
-2.16 | textfield | Edit Out |  | enabled | -
-2.17 | textfield | Loop Start |  | enabled | -
-2.18 | textfield | Loop End |  | enabled | -
-2.19 | group | Main View | - | enabled | -
-2.19.0 | button | Arrange | - | enabled | -
-2.19.1 | button | Mix | - | enabled | selected
-2.20 | button | Left Pane | off | enabled | -
-2.21 | button | Bottom Pane | off | enabled | -
-2.22 | button | Right Pane | off | enabled | -
+2.13 | button | Tap | off | enabled | -
+2.14 | textfield | Signature Readout | 4/4 | enabled | -
+2.15 | textfield | Position | 1.1.0 | enabled | -
+2.16 | textfield | Edit In |  | enabled | -
+2.17 | textfield | Edit Out |  | enabled | -
+2.18 | textfield | Loop Start |  | enabled | -
+2.19 | textfield | Loop End |  | enabled | -
+2.20 | group | Main View | - | enabled | -
+2.20.0 | button | Arrange | - | enabled | -
+2.20.1 | button | Mix | - | enabled | selected
+2.21 | button | Left Pane | off | enabled | -
+2.22 | button | Bottom Pane | off | enabled | -
+2.23 | button | Right Pane | off | enabled | -
 0.0.4 | text | DSP 0% · peak 0% | - | enabled | -
 0.0.0 | button | Add Bus | - | enabled | -
 0.0.1 | button | Add VCA | - | enabled | -
@@ -1096,18 +1250,19 @@
 2.10 | text | Bar Readout | 1.1.0 | enabled | -
 2.11 | text | Time Readout | 0:00.000 | enabled | -
 2.12 | textfield | Tempo Readout | 120.00 | enabled | -
-2.13 | textfield | Signature Readout | 4/4 | enabled | -
-2.14 | textfield | Position | 1.1.0 | enabled | -
-2.15 | textfield | Edit In |  | enabled | -
-2.16 | textfield | Edit Out |  | enabled | -
-2.17 | textfield | Loop Start |  | enabled | -
-2.18 | textfield | Loop End |  | enabled | -
-2.19 | group | Main View | - | enabled | -
-2.19.0 | button | Arrange | - | enabled | -
-2.19.1 | button | Mix | - | enabled | selected
-2.20 | button | Left Pane | off | enabled | -
-2.21 | button | Bottom Pane | off | enabled | -
-2.22 | button | Right Pane | off | enabled | -
+2.13 | button | Tap | off | enabled | -
+2.14 | textfield | Signature Readout | 4/4 | enabled | -
+2.15 | textfield | Position | 1.1.0 | enabled | -
+2.16 | textfield | Edit In |  | enabled | -
+2.17 | textfield | Edit Out |  | enabled | -
+2.18 | textfield | Loop Start |  | enabled | -
+2.19 | textfield | Loop End |  | enabled | -
+2.20 | group | Main View | - | enabled | -
+2.20.0 | button | Arrange | - | enabled | -
+2.20.1 | button | Mix | - | enabled | selected
+2.21 | button | Left Pane | off | enabled | -
+2.22 | button | Bottom Pane | off | enabled | -
+2.23 | button | Right Pane | off | enabled | -
 0.0.4 | text | DSP 0% · peak 0% | - | enabled | -
 0.0.0 | button | Add Bus | - | enabled | -
 0.0.1 | button | Add VCA | - | enabled | -
@@ -1177,18 +1332,19 @@
 6.10 | text | Bar Readout | 1.1.0 | enabled | -
 6.11 | text | Time Readout | 0:00.000 | enabled | -
 6.12 | textfield | Tempo Readout | 120.00 | enabled | -
-6.13 | textfield | Signature Readout | 4/4 | enabled | -
-6.14 | textfield | Position | 1.1.0 | enabled | -
-6.15 | textfield | Edit In |  | enabled | -
-6.16 | textfield | Edit Out |  | enabled | -
-6.17 | textfield | Loop Start |  | enabled | -
-6.18 | textfield | Loop End |  | enabled | -
-6.19 | group | Main View | - | enabled | -
-6.19.0 | button | Arrange | - | enabled | selected
-6.19.1 | button | Mix | - | enabled | -
-6.20 | button | Left Pane | on | enabled | -
-6.21 | button | Bottom Pane | on | enabled | -
-6.22 | button | Right Pane | off | enabled | -
+6.13 | button | Tap | off | enabled | -
+6.14 | textfield | Signature Readout | 4/4 | enabled | -
+6.15 | textfield | Position | 1.1.0 | enabled | -
+6.16 | textfield | Edit In |  | enabled | -
+6.17 | textfield | Edit Out |  | enabled | -
+6.18 | textfield | Loop Start |  | enabled | -
+6.19 | textfield | Loop End |  | enabled | -
+6.20 | group | Main View | - | enabled | -
+6.20.0 | button | Arrange | - | enabled | selected
+6.20.1 | button | Mix | - | enabled | -
+6.21 | button | Left Pane | on | enabled | -
+6.22 | button | Bottom Pane | on | enabled | -
+6.23 | button | Right Pane | off | enabled | -
 0.0 | button | Arrow | - | enabled | selected
 0.1 | button | Pencil | - | enabled | -
 0.2 | button | Eraser | - | enabled | -
@@ -1248,19 +1404,20 @@
 7.10 | text | Bar Readout | 1.1.0 | enabled | -
 7.11 | text | Time Readout | 0:00.000 | enabled | -
 7.12 | textfield | Tempo Readout | 120.00 | enabled | -
-7.13 | textfield | Signature Readout | 4/4 | enabled | -
-7.14 | textfield | Position | 1.1.0 | enabled | -
-7.15 | textfield | Edit In |  | enabled | -
-7.16 | textfield | Edit Out |  | enabled | -
-7.17 | textfield | Loop Start |  | enabled | -
-7.18 | textfield | Loop End |  | enabled | -
-7.19 | button | Faults | error | enabled | -
-7.20 | group | Main View | - | enabled | -
-7.20.0 | button | Arrange | - | enabled | selected
-7.20.1 | button | Mix | - | enabled | -
-7.21 | button | Left Pane | on | enabled | -
-7.22 | button | Bottom Pane | on | enabled | -
-7.23 | button | Right Pane | off | enabled | -
+7.13 | button | Tap | off | enabled | -
+7.14 | textfield | Signature Readout | 4/4 | enabled | -
+7.15 | textfield | Position | 1.1.0 | enabled | -
+7.16 | textfield | Edit In |  | enabled | -
+7.17 | textfield | Edit Out |  | enabled | -
+7.18 | textfield | Loop Start |  | enabled | -
+7.19 | textfield | Loop End |  | enabled | -
+7.20 | button | Faults | error | enabled | -
+7.21 | group | Main View | - | enabled | -
+7.21.0 | button | Arrange | - | enabled | selected
+7.21.1 | button | Mix | - | enabled | -
+7.22 | button | Left Pane | on | enabled | -
+7.23 | button | Bottom Pane | on | enabled | -
+7.24 | button | Right Pane | off | enabled | -
 6.0.0 | text | The audio device runs at 44.1 kHz; this project is 48 kHz. Audio regions are muted. | - | enabled | -
 6.0.1 | button | Change Project Rate to 44.1 kHz | - | enabled | -
 6.1.0 | text | 2 media files are not in the project format (48 kHz, 24-bit) and stay silent. | - | enabled | -

@@ -14,6 +14,7 @@ pub mod co_producer_badge;
 pub mod co_producer_mark;
 pub mod control;
 pub mod controls;
+mod cut_text;
 pub mod detail_pane;
 pub mod drum_grid;
 mod edit_focus;
@@ -28,6 +29,7 @@ pub mod format_panel;
 #[doc(hidden)]
 pub mod frame_stats;
 pub mod help_show;
+pub mod hidden_list;
 pub mod icons;
 pub mod input_picker;
 mod inspector_pane;
@@ -37,6 +39,7 @@ pub mod legend;
 pub mod licences_window;
 pub mod list_editor;
 pub mod log_file;
+pub mod looper_keys;
 pub mod manual_window;
 pub mod measure;
 pub mod media_pool;
@@ -56,6 +59,7 @@ pub mod plugin_manager_window;
 pub mod plugin_windows;
 pub mod plugins_pane;
 pub(crate) mod popup_list;
+pub mod press_time;
 pub mod record_popover;
 pub mod region_drawing;
 pub mod region_strip;
@@ -69,6 +73,7 @@ pub mod sheets;
 pub mod shell;
 pub mod shortcuts_window;
 pub mod song_notes;
+pub mod step_editor;
 pub mod strip_chart;
 pub mod strip_palette;
 pub mod text_input;
@@ -105,8 +110,15 @@ pub fn install(store: DocumentStore, cx: &mut App) -> gpui::Entity<AppState> {
     // sheet still up (its Esc is the sheet's) before the sheet's Esc
     // closes it.
     learn_banner::install(cx);
+    // Esc drops the taps of Tap Tempo whichever pane has the keyboard. After
+    // the learn's, which lets it do that first, and before the sheet host's
+    // for the learn's reason.
+    learn_banner::install_taps(cx);
     // A window's keys stay in its sheet while one is up.
     sheet_host::install(cx);
+    // A looper's or Tap Tempo's key presses once, from the moment it went
+    // down.
+    press_time::install(cx);
     // Alerts and questions show as prompts when the state changes.
     alerts::install(&state, cx);
     // Any quit closes every plug-in editor before a session drops.
@@ -368,7 +380,29 @@ pub fn quit_now(cx: &mut App) {
         s.close_all();
         cx.notify();
     });
+    // A preset being written is waited for at the very end ([`on_quit`]).
     cx.quit();
+}
+
+/// Lets a save, rename or delete of a preset end before the app goes: the
+/// files are written off the UI thread, and between the Trash and the new
+/// file of a replace there is none of the two. It waits a little longer
+/// than such work itself waits for another running copy.
+fn wait_for_presets() {
+    if !vizdaw_ffi::wait_for_preset_writes(std::time::Duration::from_secs(12)) {
+        core_fsafe::app_log!("quit while a preset was still being written");
+    }
+}
+
+/// Has the app wait for a preset being written, and close the log, as it
+/// goes by any way: [`quit_now`], or the system ending it.
+pub fn on_quit(cx: &mut App) {
+    cx.on_app_quit(|_| {
+        wait_for_presets();
+        core_fsafe::app_log::finish();
+        async {}
+    })
+    .detach();
 }
 
 /// How often the plug-ins' run loop is pumped: plug-in timers are often
@@ -492,11 +526,7 @@ pub fn run() {
         // Off macOS the Built-in Synth's sounds load meanwhile (plan H5).
         vizdaw_ffi::preload_builtin_synth();
         let state = install(DocumentStore::live(), cx);
-        cx.on_app_quit(|_| {
-            core_fsafe::app_log::finish();
-            async {}
-        })
-        .detach();
+        on_quit(cx);
         pump_plugin_run_loop(cx);
         file_panels::use_native(cx);
         // Off macOS the platform has no prompt: GPUI's prompts are drawn

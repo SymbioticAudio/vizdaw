@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use serde_json::{Map, Value, json};
-use vizdaw_ffi::edit::{EditCommand, EventEdit};
+use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef};
 use vizdaw_ffi::events::{EventRow, PerNoteKindRow, PerNoteValueRow};
 
 use crate::arrangement::{DEAD_ZONE, Point, TimeAxis};
@@ -331,12 +331,15 @@ pub struct ExpressionFrame {
 }
 
 /// A stroke in progress: its points (time-area coordinates), whether it
-/// erases, where it was pressed and the gesture it opened.
+/// erases, where and on which track it was pressed, and the gesture it
+/// opened.
 #[derive(Debug, Clone, Default)]
 pub struct ExpressionStroke {
     points: Vec<Point>,
     erasing: bool,
     start: Option<Point>,
+    /// The Insert Into track at the press.
+    lane: Option<LaneRef>,
     serial: Option<u64>,
 }
 
@@ -355,13 +358,14 @@ impl ExpressionStroke {
 impl DocumentModel {
     /// A press on the pane (`E/ExpressionPaneView.swift:119-127`); the side
     /// column starts nothing.
-    pub fn expression_began_in(&mut self, _slot: DetailSlot, s: &mut ExpressionStroke, at: Point) {
+    pub fn expression_began_in(&mut self, slot: DetailSlot, s: &mut ExpressionStroke, at: Point) {
         *s = ExpressionStroke::default();
         if at.x < SIDE {
             return;
         }
         s.erasing = self.tool() == Tool::Eraser;
         s.start = Some(at);
+        s.lane = self.roll_edit_lane_in(slot);
         s.points = vec![Point {
             x: at.x - SIDE,
             y: at.y,
@@ -385,9 +389,16 @@ impl DocumentModel {
             if (to.x - start.x).hypot(to.y - start.y) <= DEAD_ZONE {
                 return;
             }
-            let Some(lane) = self.roll_edit_lane_in(slot) else {
+            if self.insert_into_moved(slot, s.lane) {
+                *s = ExpressionStroke::default();
                 return;
-            };
+            }
+            let Some(lane) = s.lane else { return };
+            // The stroke goes, so that the held press does not ask again.
+            if self.refuse_locked(&[(lane.seq, lane.lane)]) {
+                *s = ExpressionStroke::default();
+                return;
+            }
             if self.begin_gesture_from(
                 stroke_label(s),
                 vec![(lane.seq, lane.lane)],
@@ -415,10 +426,10 @@ impl DocumentModel {
                     let c = self.expression_command(slot, s, f);
                     self.end_gesture(c);
                 }
-            } else if let (Some(c), Some(lane)) = (
-                self.expression_command(slot, s, f),
-                self.roll_edit_lane_in(slot),
-            ) {
+            } else if !self.insert_into_moved(slot, s.lane)
+                && let (Some(c), Some(lane)) = (self.expression_command(slot, s, f), s.lane)
+                && !self.refuse_locked(&[(lane.seq, lane.lane)])
+            {
                 // A tap is one step named like a stroke.
                 let pending = self.gesture().is_some();
                 if self.begin_gesture_from(

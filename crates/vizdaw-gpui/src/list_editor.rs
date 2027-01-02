@@ -30,10 +30,12 @@ use gpui::{
 use vizdaw_app::DocumentModel;
 use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::editor::{DetailSlot, EditorTarget};
+use vizdaw_app::hidden_tracks::NOT_CHANGED;
 use vizdaw_app::list::{
-    ListColumn, ListColumns, ListKind, ListSource, ListText, Smpte, VALUE_RESOLUTION,
+    ListColumn, ListColumns, ListKind, ListRow, ListSource, ListText, Smpte, VALUE_RESOLUTION,
     ValueResolution,
 };
+use vizdaw_app::pattern_hits::PATTERNS_NOT_LISTED;
 
 use crate::detail_pane;
 use crate::registry::RegistryScope;
@@ -250,6 +252,11 @@ impl ListEditor {
         self.rows_drawn.get()
     }
 
+    /// Whether a menu of it is open: what [`Self::close_menu`] closes.
+    pub(crate) fn menu_open(&self) -> bool {
+        self.menu.is_some() || self.modify.is_some()
+    }
+
     /// Closes the bar's menu; false when none was open.
     pub(crate) fn close_menu(&mut self) -> bool {
         self.menu.take().is_some() | self.modify.take().is_some()
@@ -347,6 +354,7 @@ impl ListEditor {
             return ListAfter {
                 cancel_edit: self.editing.is_some(),
                 closed: true,
+                hid: false,
             };
         }
         // A new target's rows are other rows: an edit begun on the old
@@ -358,9 +366,11 @@ impl ListEditor {
         {
             return ListAfter {
                 cancel_edit: true,
-                closed: false,
+                ..ListAfter::default()
             };
         }
+        let hid = (self.editing.as_ref())
+            .is_some_and(|e| d.list_row_hid(slot, &ListRow::new(e.source.clone())));
         self.follow(d);
         let h = self.body_height(fallback);
         if let Some(id) = self.scroll_to.take()
@@ -375,7 +385,10 @@ impl ListEditor {
         }
         let max = (d.list_rows_in(slot).len() as f32 * ROW_HEIGHT - h).max(0.);
         self.scroll = self.scroll.clamp(0., max);
-        ListAfter::default()
+        ListAfter {
+            hid,
+            ..ListAfter::default()
+        }
     }
 }
 
@@ -410,6 +423,8 @@ pub(crate) struct ListAfter {
     pub cancel_edit: bool,
     /// The list is no longer open.
     pub closed: bool,
+    /// The edited row's track hid: the edit ends, and says so.
+    pub hid: bool,
 }
 
 /// One drawn row.
@@ -440,6 +455,8 @@ pub struct ListState {
     pub kinds: Vec<(ListKind, bool)>,
     /// Each destination: its ID, name and whether it shows.
     pub dests: Vec<(u64, String, bool)>,
+    /// A pattern in range is left out: the list says so.
+    pub leaves_patterns: bool,
 }
 
 impl ListState {
@@ -468,6 +485,7 @@ impl ListState {
             .collect();
         let filter = d.list_filter_in(slot);
         ListState {
+            leaves_patterns: d.list_leaves_patterns_in(slot),
             count: rows.len(),
             columns,
             first,
@@ -504,6 +522,11 @@ pub(crate) fn render(
         .flex_1()
         .min_h_0()
         .child(bar(editor, state, scope, window, cx))
+        .children(
+            state
+                .leaves_patterns
+                .then(|| detail_pane::patterns_note(PATTERNS_NOT_LISTED, scope)),
+        )
         .child(detail_pane::divider())
         .child(table(editor, state, &mut scope.container(), cx))
         .into_any_element()
@@ -1207,6 +1230,9 @@ impl DocumentWindow {
             if after.cancel_edit {
                 this.end_list_cell(false, Movement::Other, window, cx);
             }
+            if after.hid {
+                this.end_list_cell(true, Movement::Return, window, cx);
+            }
             if after.closed && this.list_editor.focus.is_focused(window) {
                 window.focus(&this.focus_handle(cx), cx);
                 this.set_list_focused(false, cx);
@@ -1586,6 +1612,9 @@ impl DocumentWindow {
             let same = d
                 .list_row_in(slot, &row)
                 .is_some_and(|r| same_row(&r.source, &e.source));
+            if changed && d.list_row_hid(slot, &ListRow::new(e.source.clone())) {
+                d.set_status(Some(NOT_CHANGED.to_owned()));
+            }
             let committed = changed && same && d.list_commit_in(slot, &text, &row, column);
             (same, committed)
         });

@@ -1402,3 +1402,52 @@ fn an_empty_drum_grid_still_answers_keys(cx: &mut TestAppContext) {
         Some(vizdaw_app::clipboard::NOTHING_HERE)
     );
 }
+
+/// Track `lane` hides, by a change from elsewhere.
+fn hide(s: &mut Setup, lane: u64) {
+    let mut rows = s.fake.lanes_of(3);
+    rows.iter_mut().find(|l| l.id == lane).unwrap().hidden = true;
+    s.fake.set_lanes(3, rows);
+    s.update_model(|d| {
+        let mut next = d.snapshot().clone();
+        next.version += 1;
+        d.apply(next);
+    });
+}
+
+/// A cell being typed in when its track hides: the list has no such row
+/// any more, so the edit ends and says so.
+#[gpui::test]
+fn a_cell_whose_track_hides_ends_with_a_word(cx: &mut TestAppContext) {
+    let mut s = setup(cx, roll_fake());
+    s.update_model(|d| {
+        d.open_detail(
+            EditorTarget::Sequence { seq: 3 },
+            Some(DetailEditorKind::List),
+        )
+    });
+    s.begin("e1", ListColumn::Position);
+    s.type_text("2");
+    hide(&mut s, 31);
+    s.cx.run_until_parked();
+    assert_eq!(s.editing(), None);
+    assert!(s.fake.edits().is_empty(), "{:?}", s.fake.edits());
+    let said = s.model(|d| d.status().map(str::to_owned));
+    assert_eq!(said.as_deref(), Some("Not changed: its track is hidden."));
+    assert!(s.transport_keys());
+}
+
+/// A pattern is not among the events: the list says where it is changed.
+#[gpui::test]
+fn the_list_says_a_pattern_is_left_out(cx: &mut TestAppContext) {
+    use vizdaw_app::pattern_hits::PATTERNS_NOT_LISTED;
+    let f = roll_fake();
+    let rows = vec![vizdaw_app::testing::beat_row(5, 0, 1)];
+    f.set_events(3, 31, rows);
+    let mut s = setup(cx, f);
+    let on = |lane| EditorTarget::Lane { seq: 3, lane };
+    s.update_model(|d| d.open_detail(on(31), Some(DetailEditorKind::List)));
+    assert!(s.find("text", PATTERNS_NOT_LISTED).is_some());
+    s.update_model(|d| d.open_detail(on(32), Some(DetailEditorKind::List)));
+    assert!(s.find("text", PATTERNS_NOT_LISTED).is_none());
+}

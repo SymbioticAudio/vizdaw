@@ -922,3 +922,53 @@ fn a_rows_note_changes_with_its_notes() {
         ));
     }
 }
+
+/// A pattern owns no notes, but its rows are what the track plays: a drum
+/// track made of one shows them, by their names.
+#[test]
+fn a_drum_track_shows_rows_for_a_patterns_notes() {
+    use core_model::command::PatternCmd;
+    let (s, l) = (SeqId(0), LaneId(1));
+    let d = run(
+        &kit(),
+        Command::Pattern(PatternCmd::Create {
+            seq: s,
+            lane: l,
+            tick: Tick(0),
+            length: Tick(4 * PPQ),
+            name: None,
+        }),
+    )
+    .unwrap();
+    // A note of its own on a note the pattern has too, and one it has not.
+    let d = run(
+        &d,
+        Command::Event(EventCmd::Insert {
+            seq: s,
+            lane: l,
+            events: vec![note(40 * PPQ, 38), note(40 * PPQ, 100)],
+        }),
+    )
+    .unwrap();
+    let d = run(
+        &d,
+        drum(DrumCmd::MarkDrumLane {
+            seq: s,
+            lane: l,
+            drum: true,
+        }),
+    )
+    .unwrap();
+    assert!(validate(&d).is_empty());
+    let lane = d.lane(s, l).unwrap();
+    let rows = &lane.drum.as_ref().unwrap().rows;
+    let named = |n: u8| -> Vec<&str> {
+        let of = rows.iter().filter(|r| r.note == n);
+        of.map(|r| r.name.as_str()).collect()
+    };
+    assert_eq!(named(36), ["Kick"], "{rows:?}");
+    assert_eq!(named(38), ["Snare"], "one row, named as the pattern's");
+    assert_eq!(named(100).len(), 1);
+    let notes: Vec<u8> = rows.iter().map(|r| r.note).collect();
+    assert!(notes.is_sorted(), "{notes:?}");
+}

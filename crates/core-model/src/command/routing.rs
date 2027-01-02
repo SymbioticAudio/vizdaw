@@ -2,15 +2,18 @@
 //! `media`). Removing an item in use is refused unless a replacement is
 //! given.
 
+use super::event::check_rows;
 use super::{Report, strips};
 use crate::document::{
     DestKind, Destination, Document, MAX_RETURN_LATENCY_MS, MidiMix, OutputPath, Patch,
 };
 use crate::error::{ModelError, Result};
+use crate::event::EventBody;
 use crate::ids::{AnyId, DestId, LaneId, OutputPathId, SeqId};
 use crate::lane::LaneInput;
 use crate::mixer::StripKind;
 use crate::rules::check_group_channel;
+use std::sync::Arc;
 
 /// Destination and output edits.
 #[derive(Debug, Clone, PartialEq)]
@@ -40,7 +43,9 @@ pub enum RoutingCmd {
         /// New default patch.
         default_patch: Option<Patch>,
     },
-    /// Remove a destination, re-pointing users to `replacement`.
+    /// Remove a destination, re-pointing users (tracks, drum rows, events
+    /// and patterns' rows) to `replacement`. Refused when that would give a
+    /// pattern two rows with one note and destination.
     RemoveDestination {
         /// Target.
         dest: DestId,
@@ -127,6 +132,11 @@ fn check_dest(kind: &DestKind, patch: &Option<Patch>) -> Result<()> {
             if slot.sidechain.is_some() {
                 return Err(ModelError::invalid(
                     "a plugin instrument's own slot has no sidechain input",
+                ));
+            }
+            if slot.looper.is_some() {
+                return Err(ModelError::invalid(
+                    "a plugin instrument's own slot has no loops",
                 ));
             }
             if slot.params.values().any(|v| !v.is_finite()) {
@@ -227,7 +237,10 @@ fn remove_destination(
     }
     let events: Vec<_> = d
         .all_events()
-        .filter(|(_, e)| e.dest == Some(dest))
+        .filter(|(_, e)| {
+            let mut rows = e.pattern().into_iter().flat_map(|p| &p.rows);
+            e.dest == Some(dest) || rows.any(|row| row.dest == Some(dest))
+        })
         .map(|(_, e)| e.id)
         .collect();
     users.extend(events.iter().map(|e| AnyId::Event(*e)));
@@ -258,7 +271,20 @@ fn remove_destination(
     }
     for id in events {
         let mut ev = d.event(id)?.0.clone();
-        ev.dest = rep;
+        if ev.dest == Some(dest) {
+            ev.dest = rep;
+        }
+        if let EventBody::MidiRegion {
+            pattern: Some(p), ..
+        } = &mut ev.body
+        {
+            for row in &mut Arc::make_mut(p).rows {
+                if row.dest == Some(dest) {
+                    row.dest = rep;
+                }
+            }
+        }
+        check_rows(d, id, &ev)?;
         d.replace_event(ev)?;
     }
     d.instruments_mut().remove(&dest);

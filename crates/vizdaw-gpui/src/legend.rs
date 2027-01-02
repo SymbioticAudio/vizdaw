@@ -99,6 +99,15 @@ pub fn set_installed(families: &[&str]) {
     KEPT.with(|k| k.borrow_mut().clear());
 }
 
+/// `text` in the letters the current theme writes its labels in.
+pub(crate) fn cased(text: &str) -> String {
+    match appearance::current().styles.labels {
+        Labels::Plain => text.to_owned(),
+        Labels::Lowercase => text.to_lowercase(),
+        Labels::Caps | Labels::CondensedCaps => text.to_uppercase(),
+    }
+}
+
 /// GPUI's weight for a type weight.
 pub fn weight(w: TypeWeight) -> FontWeight {
     match w {

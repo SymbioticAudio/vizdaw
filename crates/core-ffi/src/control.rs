@@ -1666,6 +1666,16 @@ fn song_info_json(i: &crate::interchange::SongInfoRow) -> Value {
     })
 }
 
+/// `lane`, a track's row, without the flags of hiding and locking that are
+/// off while the app does not offer them: what no one can use is not told.
+fn told_flags(mut lane: Value) -> Value {
+    use core_control::track_flags::{OFFERED, PARAMS};
+    if !OFFERED && let Some(row) = lane.as_object_mut() {
+        row.retain(|name, on| !PARAMS.contains(&name.as_str()) || *on != json!(false));
+    }
+    lane
+}
+
 /// A lane's input as the channel spells it (`channel`s from 1).
 fn lane_input_json(i: &crate::edit::LaneInputRow) -> Value {
     match i {
@@ -1882,6 +1892,7 @@ pub fn result_json(r: &ControlResult) -> Value {
                     crate::media::MediaOriginRow::Recorded => "recorded",
                     crate::media::MediaOriginRow::Bounced => "bounced",
                     crate::media::MediaOriginRow::ExternalEdit => "external_edit",
+                    crate::media::MediaOriginRow::Looped => "looped",
                 },
                 "original_name": m.original_name,
                 "offline": m.offline.is_some(),
@@ -2063,12 +2074,13 @@ pub fn result_json(r: &ControlResult) -> Value {
                     "modifiers": core_control::bindings::slot_modifiers_text(k.modifiers),
                 })),
             })).collect::<Vec<_>>(),
-            "lanes": lanes.iter().map(|l| json!({
+            "lanes": lanes.iter().map(|l| told_flags(json!({
                 "id": l.id, "name": l.name, "destination": l.destination,
                 "co_producer": l.co_producer,
                 "events": l.midi_event_count, "midi_regions": l.midi_region_count,
                 "regions": l.region_count,
                 "references": l.reference_count, "mute": l.mute, "solo": l.solo, "arm": l.arm,
+                "hidden": l.hidden, "locked": l.locked,
                 "takes": l.take_count, "active_take": l.active_take,
                 "audio_out": l.audio_out,
                 "play_quantize": play_of(read, *selected_seq, l.id).map_or("off", |p| p.play_quantize.as_str()),
@@ -2089,7 +2101,7 @@ pub fn result_json(r: &ControlResult) -> Value {
                     crate::tracks::TrackKindRow::Instrument => "instrument",
                     crate::tracks::TrackKindRow::Midi => "midi",
                 },
-            })).collect::<Vec<_>>(),
+            }))).collect::<Vec<_>>(),
             // `index` is what marker.rename and marker.remove take.
             "markers": markers.iter().enumerate().map(|(i, m)| json!({
                 "index": i + 1, "tick": m.tick, "name": m.name,
@@ -2248,25 +2260,41 @@ pub fn result_json(r: &ControlResult) -> Value {
             if !row.presets.is_empty() {
                 put(&mut j, "presets", json!(row.presets));
             }
+            if !row.your_presets.is_empty() {
+                put(&mut j, "your_presets", json!(row.your_presets));
+            }
             j
         }
-        ControlResult::CoProducerMidiNotes { doc, row } => json!({
-            "doc": doc, "seq": row.seq, "lane": row.lane, "name": row.name,
-            "notes": row.notes.iter()
-                .map(|n| json!([n.start, n.pitch, n.length, n.velocity, n.channel, n.mute]))
-                .collect::<Vec<_>>(),
-            "per_note": row.notes.iter().enumerate()
-                .flat_map(|(i, n)| n.per_note.iter().map(move |p| json!({
-                    "note": i, "offset": p.offset, "kind": p.kind, "number": p.number,
-                    "value": p.value,
-                })))
-                .collect::<Vec<_>>(),
-            "controllers": row.controllers.iter().map(|c| json!({
-                "tick": c.tick, "kind": c.kind, "number": c.number, "value": c.value,
-                "channel": c.channel,
-            })).collect::<Vec<_>>(),
-            "truncated": row.truncated,
-        }),
+        ControlResult::CoProducerMidiNotes { doc, row } => {
+            let mut out = json!({
+                "doc": doc, "seq": row.seq, "lane": row.lane, "name": row.name,
+                "notes": row.notes.iter()
+                    .map(|n| json!([n.start, n.pitch, n.length, n.velocity, n.channel, n.mute]))
+                    .collect::<Vec<_>>(),
+                "per_note": row.notes.iter().enumerate()
+                    .flat_map(|(i, n)| n.per_note.iter().map(move |p| json!({
+                        "note": i, "offset": p.offset, "kind": p.kind, "number": p.number,
+                        "value": p.value,
+                    })))
+                    .collect::<Vec<_>>(),
+                "controllers": row.controllers.iter().map(|c| json!({
+                    "tick": c.tick, "kind": c.kind, "number": c.number, "value": c.value,
+                    "channel": c.channel,
+                })).collect::<Vec<_>>(),
+                "truncated": row.truncated,
+            });
+            // Only where there are some, as `commands.list` has loopers.
+            if let Some(o) = out.as_object_mut().filter(|_| !row.patterns.is_empty()) {
+                let patterns = row.patterns.iter().map(|p| {
+                    json!({
+                        "region": p.region, "name": p.name, "tick": p.tick,
+                        "length": p.length, "hits": p.hits,
+                    })
+                });
+                o.insert("patterns".into(), patterns.collect());
+            }
+            out
+        }
         ControlResult::CoProducerAutomation { doc, row } => json!({
             "doc": doc, "target": row.target, "target_name": row.target_name,
             "unit": row.unit, "min": row.min, "max": row.max,

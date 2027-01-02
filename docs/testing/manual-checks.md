@@ -1,24 +1,56 @@
 # Manual checks (owner)
 
-What the owner checks by hand in the 27.1 app (the GPUI build from `next`),
-on macOS, Linux and the Windows lab PC. Only checks that need your ears, your hands on a real
-key or device, a second display or your Linux desktop are here. Claude's
-own screen-control checks are in `controller-checks.md`; bugs go in
-`bugs.md`. The Swift 26.x beta's checks were dropped on 2026-11-25 (the
-Swift app is retired; see git history for the old list).
+What the owner checks by hand in VizDAW 27.2.0, on macOS, Linux and the
+Windows lab PC. Only checks that need your ears, your hands on a real key or
+device, a second display or your Linux desktop are here. Claude's own
+screen-control checks are in `controller-checks.md`; bugs go in `bugs.md`.
 
-Status: **open**, **pass**, **fail** (with the bug's number).
+Status: **open**, **pass**, **fail** (a few words on what you saw are enough;
+Claude gives the bug its number).
+
+**Short on time? Do "Start here" below and nothing else.** The long tables
+after it are for later; no one expects them in one go.
 
 ## Getting the build
 
-- **macOS:** in `~/workspace/vizdaw-next`, run `scripts/make-gpui-app.sh`
-  (or `scripts/make-gpui-app.sh release`), then open
-  `target/VizDAW-GPUI.app`.
-- **Linux:** in `~/vizdaw-next` on the test box, `git pull`, then
-  `cargo run -p vizdaw-gpui --release`.
+- **macOS:** open `~/Applications/VizDAW Test.app`. Claude keeps it up to date.
+- **Linux:** the newest `vizdaw_27.2.0_….deb` in `~/Downloads` on the test box.
+  Quit VizDAW, then run `sudo dpkg -i` with that file.
+
+Claude says in the chat which build is the newest. 27.2.0 holds everything
+since 1 January 2027: the looper, patterns, Bounce in Place, your own presets,
+hide and lock, and tap tempo are in it, not in a later release.
+
+**Work on copies.** A song saved in this build does not open in an older one.
 
 Not in the app yet, so not on this list: user themes. Its check comes with
 its slice.
+
+## Start here: the weekend list
+
+On the Mac or on Linux, whichever you sit at; one of them is enough. The most
+important ones come first, so stop where you like. Each builds on the one
+before, in one song. If something goes wrong, choose Help ▸ Save Log File…
+before you go on, and write a line here.
+
+| # | What to do | What should happen | Status |
+|---|---|---|---|
+| T1 | Open a **copy** of a real song of yours and play it. Save it, close it, open it again | It sounds as it did, both times. Nothing is missing | open |
+| T2 | New song, new audio track, pick your input, record a few bars twice. Then an instrument track with a plug-in you use, and record some MIDI | Each new track shows its channel strip at once. Takes land where you played them | open |
+| T3 | Trim the end of the MIDI region so that it cuts a held note, then drag the edge back out | The note stays cut. Undo brings it back | open |
+| T4 | On a drum track choose MIDI ▸ Pattern ▸ Create Pattern and make a beat with the mouse while it plays | It is easy to find your way, there is no gap in the sound, and no note hangs | open |
+| T5 | Put the **Looper** (the Built-in folder of an insert) on your microphone, guitar or instrument. Record Loop 1, overdub, then record Loop 2 at another length | The loops start and end on the beat you played, and stay together. The joins sound clean to you | open |
+| T6 | On Loop 1's card choose **Output** ▸ New Bus and put a delay on that bus | The delay is on Loop 1 only. Loop 2 and your live sound stay dry | open |
+| T7 | Press **To Track** on a loop | It lands on a track, and sounds the same there | open |
+| T8 | Right-click the instrument track's header and choose Bounce in Place. Compare the new track with the old one by muting one and then the other | You hear no difference in level, place or tail | open |
+| T9 | Change a sound in a plug-in you use, pick **Save Preset…** in its window's Preset menu, change the sound again, and load the preset | Your sound is back, also in the plug-in's own window | open |
+| T10 | Lock a track and try to move a region on it. Then hide it. Then look above the track headers | The lock stops you and says why. The hidden track still plays, and "1 hidden" shows how to get it back | open |
+| T11 | Tap the **Tap** button along with a song you know, at least eight times | The tempo is right when you stop | open |
+| T12 | Look through the menus, above all Track ▸ Automation, Audio, MIDI and Modify | Things are where you would look for them. Write down what you had to search for | open |
+
+Liked one and want more of it? Looper: R1–R22. Patterns: M109–M116. Bounce in
+Place: M98–M103. Presets: M104–M108. Hide and lock: M93–M97. MIDI regions:
+M81–M91.
 
 ## macOS
 
@@ -109,11 +141,37 @@ its slice.
 | M84 | Trim a MIDI region's left and right edges, then drag them back out | Trimmed notes go silent and stay so; a note the edge cut is drawn and stays at its cut length, a hidden one is faint and can't be grabbed. Dragging out says once, at the end, how many hidden notes were removed. Undo brings them back. The same when you drag another note's end past the region's end. The cursor shows trim over the 6 px edges. Audio regions trim the same, but their audio comes back, and their fade corners still work. | open |
 | M85 | Split tool: click inside a MIDI region, an audio region, and ⌥-click a 4-bar MIDI region one bar in | Each splits at the line shown (snapped with Snap on). ⌥-click makes 4 one-bar regions. A note crossing the cut is shortened. | open |
 | M86 | Edit ▸ Split at Playhead with nothing selected, then Edit ▸ Join on two selected MIDI regions with two trimmed notes between | It splits everything under the playhead. Join makes one region that plays as the two did: the trimmed notes stay silent, and the status line says "2 notes hidden by the trim were removed." | open |
-| M87 | Region menu: Rename…, Mute, Loop ▸ 4, then Loop ▸ Until next region | The name shows. Muted plays nothing. The loop plays 4 times, with lighter copies drawn. Until next stops at the next region. Splitting a looped region says "Unloop the region to split it". | open |
+| M87 | Right-click a MIDI region: Rename…, Mute, Loop ▸ 4, then Loop ▸ Until next region | The name shows. Muted plays nothing. The loop plays 4 times, with lighter copies drawn. Until next stops at the next region. Splitting a looped region says "Unloop the region to split it". | open |
 | M88 | Pencil on empty space of a MIDI track, draw notes, and double-click another region | A one-bar region appears and its piano roll opens. Notes drawn outside any region get a bar region. Double-click opens that region only. | open |
-| M89 | Record over an existing region in Merge, then in Replace | Merge grows that region. Replace cuts the region at the range and puts a new one in. | open |
+| M89 | Record over an existing region in Merge, then in Replace. Once more in Merge over a muted or looped region | Merge grows that region, but over a muted or looped one it makes a new region. Replace cuts the region at the range and puts a new one in. | open |
 | M90 | Import a MIDI file and a DAWproject, then export DAWproject | Each silence group or note clip is a region. The export has one clip per region. | open |
 | M91 | Co-Producer: ask it to move, split, mute and loop one of your MIDI regions, then to make a region on its own track | It asks first on yours and not on its own. The approval reads like "2 regions, 14 notes". | open |
+| M92 | Tap Tempo: a song at 90 BPM, then one at 170 BPM, with the click on and playing. Tap at least eight times along to the click with the **Tap** button, then with a key given to Tap Tempo in Settings › Keys, then with a MIDI pad learned there. Undo between runs. Then hold the key down | Each run sets a tempo within 1 BPM of the song's, once, about two beats after the last tap. One Undo puts the old one back. A held key is one tap. | open |
+| M93 | (Hide and lock) Record on a track. While it records, try to lock it and to hide it, then press Undo several times. Stop | Locking and hiding are refused, with a reason. The take lands. | open |
+| M94 | (Hide and lock) Lock a track whose strip is in Write, play, and ride its fader on a motor-fader controller | You hear the fader. No points are written, and there is one message. | open |
+| M95 | (Hide and lock) Press a locked track's arm button on a controller | The track stays off, and so does the button's light. | open |
+| M96 | (Hide and lock) Solo a track, hide it, and then look for why the rest is silent | "1 hidden, 1 soloed" above the track headers is easy to find. | open |
+| M97 | (Hide and lock) Lock and hide tracks, save, quit, reopen, and unlock | Everything is as it was. | open |
+| M98 | (Bounce in Place) Bounce a pad on a plug-in instrument with a send to a shared reverb. Mute and unmute the old and the new track in turn to compare | No jump in level, place or tail. | open |
+| M99 | (Bounce in Place) Start a bounce of a long track, and keep playing and editing another track while it runs. Start it again and press **Cancel** | No dropouts. Cancel answers at once, and nothing is added. | open |
+| M100 | (Bounce in Place) Bounce a kick that a compressor on the bass listens to | The bass ducks as before. | open |
+| M101 | (Bounce in Place) While a track is being bounced, turn a knob in its instrument's own window | Nothing is added, and the status line says why. | open |
+| M102 | (Bounce in Place) Bounce a plug-in with random modulation | It sounds a little different, as the manual says. | open |
+| M103 | (Bounce in Place) M98–M101 with an AU instrument (macOS only) | As there. | open |
+| M104 | The keyboard after the Preset menu, on the Mac, with a synth plug-in that has a text field of its own or plays notes from the computer keyboard. Click in the plug-in's own window and type, so that it has the keyboard. **Then, each time without a click in the plug-in after it:** open the header's Preset menu and pick a preset; open it and press Escape; open it and click outside it. Type after each. Then open the menu and click the document window. **Also:** point at Rename and Delete while the menu lies over the plug-in | The menu shows whole over the plug-in's own window. After a pick, Escape or a click outside the plug-in takes keys again at once. After the click on the document window the keyboard stays with the document | open |
+| M105 | In Settings › Keys give Save Preset and Load Preset a key each. Open a synth plug-in that has a window of its own. Press the Save key twice: once after a click in the plug-in's own window, once after a click on the header. Type a name and press Return. Save once more under the same name | The dialog opens in front of the plug-in and its field takes the typing. Where the plug-in uses the key itself, it opens only after the click on the header. The second time the button says Replace, and Return cancels. After the dialog closes the plug-in window is in front again | open |
+| M106 | One synth and one effect in each of AU, CLAP and VST3. For each: change the sound, pick Save Preset… and give it a name; change the sound again; load the preset; Undo; Redo. Then load it in a new song | The preset brings back the sound you saved, and the plug-in's own window shows its values. Undo brings back the sound before the load, Redo the preset. The header shows its name, and Custom after a change. In the new song it sounds the same | open |
+| M107 | A sampler with a large sound (as large as you use). Save a preset, load another sound, load the preset. Once more while the song plays. Note how long the app stops | It loads the sound. Write the time here: a stop of more than a second or two is worth a row in `bugs.md` | open |
+| M108 | **Between computers, Mac to Linux.** Save a preset of a VST3 plug-in that is also on the Linux computer. Pick Show Presets Folder in its Preset menu, and copy that folder, with its name, into the presets folder on the Linux computer (in the Preset menu there, the folder above the one it shows). Open the plug-in there | The preset is in its Preset menu, and it sounds as on the Mac | open |
+| M109 | Select a track with a drum sound and make a four-bar beat from nothing in the Step Editor with the mouse only. Delete it and make it again with the keys only. | Both work without a detour to another window or a menu you have to search for. | open |
+| M110 | Make 6 against 4 both ways: a row of 4 steps of 1/4 beside one of 6 steps of 1/4, then 6 steps of 1/4T. Listen to each for a minute. | The first drifts and meets every 3 bars, as the editor says. The second fits every bar. Neither runs out of time. | open |
+| M111 | Set Swing to 50, 58, 66 and 75 with a row of 1/8T steps beside the hi-hat. | The sixteenths get later each time; the triplet row stays where it is. | open |
+| M112 | Settings ▸ Keys: give 16 pads Step 1 to Step 16 with Learn MIDI and tap them. Then clear them, turn on step entry and hit two or three pads together. | The pads turn steps on and off and make no note. In step entry, pads hit together land on the same step. | open |
+| M113 | Loop a pattern until the next region and record over one pass of it with Replace while it plays. Then Undo. | Only the recorded range changes; the loop goes on after it. Undo brings the pattern back as it was. | open |
+| M114 | Change steps, lengths and swing while the pattern plays. | No gap in the sound and no hanging note. | open |
+| M115 | Open the Step Editor in a window on a second screen and go through all six themes. | Steps, repeats, later passes, the playhead and the selected step are easy to tell apart in each. | open |
+| M116 | Turn VoiceOver on and go along one row of the Step Editor | It reads the row's name, and each step with its number, on or off, and its velocity. | open |
+| M117 | Track › Automation in the macOS menu bar, by mouse and with the arrow keys: with a strip selected in the mixer, with none, and with no song open. Choose Suspend Automation and open the menu again | Selected Strips is a dimmed heading; the modes are on only with a strip selected; Suspend Automation has its check mark while it is on; with no song Automation is dimmed and does not open. There is no Automation menu beside Transport. | open |
 
 ## Linux (your desktop)
 
@@ -193,6 +251,14 @@ its slice.
 | L73 | As M75–M80 (Linux, XWayland; Ctrl+Shift+/ opens search, and the Help menu is in the window's own menu bar; M76 is macOS only; Show › opens the window's own Help or Window menu at the item; Print or Save as PDF opens the browser's print dialog) | As written there | open |
 | L74 | As M81–M88 | Linux (XWayland; Ctrl for ⌘). | open |
 | L75 | As M89–M91 | Linux (XWayland). | open |
+| L76 | As M92 | Linux (XWayland). As written there; above all, holding the key stays one tap. | open |
+| L77 | As M93–M97 | Linux (XWayland). | open |
+| L78 | As M98–M102 | Linux (XWayland). | open |
+| L79 | (Bounce in Place) M98–M101 with a CLAP and with a VST3 instrument, and the song on a slow disk | As there. | open |
+| L80 | Every plug-in window has a Preset button in its header. A menu over a plug-in's own window on Linux (XWayland), with plug-ins A and B and the heavy open-source instrument (CLAP and VST3), each playing. **Close it four ways:** click in the plug-in's own window, open the header's Preset menu, then pick Show Presets Folder; again with a click outside; again with Escape; again by clicking the document window. **Repeat:** open and close it ten times quickly. **After it:** use the mouse in the plug-in, type into a text field of its own, press Space, then Ctrl-W. **While it is open:** point at Rename, then Delete, if you have presets of your own (in the small window, click them); close the window with its close button. **Off and on:** with the window open, turn the plug-in off and on in the Plugin Manager. **Small:** a plug-in whose own window is under 300 × 200; also one you can resize | The plug-in's window goes while the menu is open and all of the menu shows, over the window's plain colour. The menu stays open until you close it, and Escape reaches it even when the plug-in had the keyboard. While the plug-in is off the button is grey, reads Preset and opens nothing. The plug-in comes back at once each time, at its place and size, drawn whole and moving (not black, frozen or blank), and the sound never stops. Note any flicker, and whether you must click in the plug-in before it takes keys again. No crash on closing. The small plug-in sits at the top left of a 300 × 240 window, keeps its size, and the header fits | open |
+| L81 | As M106, in CLAP and VST3, once on X11 and once on Wayland (XWayland). One plug-in with a very small window and one that can be resized among them | As M106. The plug-in's own window hides while the Preset menu is open and comes back whole | open |
+| L82 | As M109–M115 | Linux (XWayland). | open |
+| L83 | As M117 (in the window's own menu bar, by mouse; also in a window as low as it gets) | As M117; in the low window the lists scroll and stay inside it. | open |
 
 ## Windows (lab PC)
 
@@ -252,10 +318,13 @@ Checks not listed here don't apply on Windows yet: virtual MIDI ports, live MIDI
 | W48 | As M75–M80 (Windows; Ctrl+Shift+/ opens search, and the Help menu is in the window's own menu bar; M76 is macOS only; Show › opens the window's own menu at the item; Print or Save as PDF opens the browser's print dialog and saves a PDF) | As written there | open |
 | W49 | As M81–M88 | Windows (Ctrl for ⌘). | open |
 | W50 | As M89–M91 | Windows. | open |
+| W51 | As L80: A menu over a plug-in's own window, with plug-ins A, B and D (CLAP or VST3), at the display's own scale (don't change it) | As L80. Look above all for a plug-in that stays blank or stops moving after the menu closes, and for the keyboard: Escape closes the menu when the plug-in had the keyboard, and the document window never comes to the front by itself | open |
+| W52 | As M106, in CLAP and VST3 | As M106. | open |
+| W53 | As L83 | As L83. | open |
 
 ## Built-in effects (any system)
 
-The nine built-in effects (plug-in suite slice). Run these on whichever system is handy; P11 and P12 need the Windows lab PC (and P12 a Mac too). Each effect's settings and presets are in the manual's Built-in Effects pages.
+The nine built-in effects of the plug-in suite slice. Run these on whichever system is handy; P11 and P12 need the Windows lab PC (and P12 a Mac too). Each effect's settings and presets are in the manual's Built-in Effects pages.
 
 | # | What to do | What should happen | Status |
 |---|---|---|---|
@@ -271,3 +340,32 @@ The nine built-in effects (plug-in suite slice). Run these on whichever system i
 | P10 | Automate a filter or frequency parameter, and watch the lane | The lane label shows Hz. The sweep sounds smooth | open |
 | P11 | Windows: a new song's new channel | It has Channel EQ in its EQ slot | open |
 | P12 | Windows: open a song made on macOS with Multi-Q, save, and reopen on macOS | On Windows the EQ passes audio. Back on macOS, Multi-Q has its settings | open |
+
+## Looper (Mac and Linux)
+
+By ear, on the Mac and on Linux, with the Looper on the strip of the live sound. The manual's Looper page says what each control does. Use headphones or keep the speakers away from the microphone.
+
+| # | What to do | What should happen | Status |
+|---|---|---|---|
+| R1 | A pedal on Loop 1 alone (Settings › Keys › Learn MIDI): record, close, overdub, keep, then click Stop in the panel and press the pedal again | One switch does all of it. Each press takes effect on the beat you played, not late | open |
+| R2 | A microphone in time: play the song's click, set Loop 1 to Bars and **+** to 1, clap a bar on the beat into it, and listen to the loop against the click. Again with a limiter on another strip | The claps lie on the click, both times | open |
+| R3 | A synth in time: as R2, with a software instrument played from a keyboard | The notes lie on the click, as you heard them while playing | open |
+| R4 | A loop-back: send the click out and back in through a cable or the microphone, loop it, and compare | The looped click and the song's click fall together | open |
+| R5 | Loop 1 at 4 beats, Loop 2 at 6, left to play for ten minutes, also while the song loops a section | "Meet every 3 bars". They meet every 12 beats to the end, with no drift against the click | open |
+| R6 | Unplug the audio device while a loop records, then while both play; plug it back in | The recording ends and is kept. The loops are still there and play on a press. Nothing hangs | open |
+| R7 | A stage-length session: an hour of recording, overdubs, undo, clear and To Track, saving every ten minutes. Note the CPU meter at the start and at the end, with the same loops playing | No clicks, no late presses. The CPU meter shows about the same at the end as at the start. The song opens again with every loop | open |
+| R8 | To Track while the loop and the song play, with a short loop and with a long one | Listen at the hand-over from the loop to the track: no gap, or a short one at most; nothing sounds twice | open |
+| R9 | Key timing on the Mac: a key on Loop 1, pressed on the click, while the app is busy: a mixer with 40 strips open while a bounce runs. Then play the loop with the song's click. Again with a mouse click on the ring and on **Stop** | The loop starts and ends on the beat you pressed, and falls together with the click | open |
+| R10 | A single MIDI key or pad on Loop 1, on the Mac and on Linux, tapped on the click, under the same load as R9 | As R9: the loop falls together with the click | open |
+| R11 | Joins of held sounds: loop a held chord, a pad that sounded before the first press, and a plucked line | The held sounds go round without a click or a bump you mind. The plucked line keeps its attacks | open |
+| R12 | Sing into Loop 1, choose **New Bus** under its **Output**, and put an echo on that bus | The echo is on the loop only, never on the live voice | open |
+| R13 | While both loops play, change Loop 1's output ten times, at a buffer of 64 and of 1024. On the Mac with an Audio Unit on the bus, on Linux with a CLAP and a VST3 plug-in there. Once more at 2048 | A short dip, no click, still on the beat; the old echo rings out. The dip is about 10 to 30 ms, and up to about 48 ms at 2048. With plug-ins that add delay, a short gap in the whole mix is expected | open |
+| R14 | Pull the channel's fader down, then mute the channel, then solo the channel, then solo the bus, each with Loop 1 on the bus | Fader: the routed loop plays on. Mute: it stops. Solo: it is heard both times | open |
+| R15 | Put a plug-in with a long delay before the Looper, then after it, then on the bus, and change Loop 1's output each time. On the Mac once with an Audio Unit on the bus | The two loops stay together by ear. A change may leave a short gap in the whole mix, and the loop comes back in time. With the plug-in on the bus, the live input on the Looper's channel is heard later; that is expected | open |
+| R16 | While Loop 2 records, change Loop 1's output, then play Loop 2 | The recording is whole | open |
+| R17 | Delete the bus that Loop 1 goes to, then Undo | The loop is back on its channel and the status line says so. Undo brings back the bus and the loop on it | open |
+| R18 | Put **Next Loop Output** on a pedal (Settings › Keys › Learn MIDI) and step through the outputs while the loop plays | Each press takes the next output in the menu's order, leaving out grey ones, and after the last one this channel. The status line names it | open |
+| R19 | **To Track** with a loop that goes to a bus, then mute the Looper's channel and compare the track with the loop | Same place in time, same level, same effects of the bus | open |
+| R20 | The Looper's panel in all six themes, with a bus that feeds the channel and, once, with more than 15 buses | Each card has the line **Output** at its foot. The list opens above its button, never over it, scrolls when it is long, and shows the output of now. The bus that feeds the channel is grey, and says why | open |
+| R21 | Mac only: VoiceOver on the Output button and its menu | It reads the loop, "output" and where the loop goes, and the menu's rows | open |
+| R22 | Linux only: a loop plays through a bus while the audio server changes its buffer size | Both loops play on, in step, and Loop 1 is still on its bus. A short gap is fine | open |

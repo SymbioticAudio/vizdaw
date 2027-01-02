@@ -40,7 +40,9 @@
 use super::loops::beside;
 use super::{Cx, LaneEdit, lane_rows, run};
 use crate::dawproject::merge::decide::{same_note, same_region, ticks_near, used_elsewhere};
+use crate::dawproject::merge::text;
 use crate::dawproject::record::{EventAt, PNote, PRegion, UseAt};
+use crate::unlocked::{locked_lanes, set_locked, unlocked};
 use core_model::command::{Command, EventCmd, ReferenceCmd, SequenceCmd, apply};
 use core_model::document::Document;
 use core_model::error::ModelError;
@@ -530,7 +532,11 @@ fn changes_length(doc: &Document, s: SeqId, edit: &Edit) -> bool {
     if matches!(seq.length, SeqLength::Locked(_)) {
         return false;
     }
-    let mut h = History::new(doc.clone());
+    // A lock is no answer about the length: `write` meets it.
+    let Ok(copy) = unlocked(doc, s) else {
+        return true;
+    };
+    let mut h = History::new(copy);
     if edit_seq(&mut h, s, edit, None).is_err() {
         return true;
     }
@@ -766,7 +772,15 @@ fn events_of(s: &Sequence) -> Vec<u64> {
 pub(super) fn write(h: &mut History, shared: &Shared) -> Result<(), ModelError> {
     for e in &shared.edits {
         match e {
-            SeqEdit::Direct(s, edit) => edit_seq(h, *s, edit, None)?,
+            SeqEdit::Direct(s, edit) => {
+                let name = h.doc().sequence(*s)?.name.clone();
+                edit_seq(h, *s, edit, None).map_err(|e| match e {
+                    ModelError::TrackLocked { .. } => {
+                        ModelError::Refused(text::sequence_locked(&name))
+                    }
+                    e => e,
+                })?;
+            }
             SeqEdit::Copy(u, s, edit) => {
                 let before = events_of(h.doc().sequence(*s)?);
                 let r = run(
@@ -790,7 +804,16 @@ pub(super) fn write(h: &mut History, shared: &Shared) -> Result<(), ModelError> 
                 let map: BTreeMap<u64, u64> = before.into_iter().zip(after).collect();
                 let length = h.doc().sequence(*s)?.length;
                 let was = seq_length(h.doc(), *s)?;
+                // The lock is the original's, which stays as it is: the copy
+                // takes the edit, then is locked as well.
+                let held = locked_lanes(h.doc(), copy)?;
+                if !held.is_empty() {
+                    run(h, set_locked(copy, held.clone(), false))?;
+                }
                 edit_seq(h, copy, edit, Some(&map))?;
+                if !held.is_empty() {
+                    run(h, set_locked(copy, held, true))?;
+                }
                 // An unlocked copy whose edit would change its length is
                 // locked to the length its use played (fix round 1).
                 if !matches!(length, SeqLength::Locked(_)) && seq_length(h.doc(), copy)? != was {

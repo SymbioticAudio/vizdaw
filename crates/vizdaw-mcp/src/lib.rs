@@ -1236,7 +1236,12 @@ impl Server {
             };
         }
         let text = if uri == tools::COMMANDS_URI {
-            self.commands.to_string()
+            // As the app has it, with the song's loopers; while it is closed,
+            // the list this version was built with.
+            match self.app.call("commands.list", json!({})) {
+                Ok(v) => v.to_string(),
+                Err(_) => self.commands.to_string(),
+            }
         } else if let Some(target) = tools::state_target(uri) {
             match self.app.call("state.get", json!({ "target": target })) {
                 Ok(v) => v.to_string(),

@@ -72,15 +72,21 @@ pub(crate) fn expecting<T>(files: &[FileDigest], f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// Notes for [`recording_reads`] that `path` was read and is known by
+/// `digest`.
+pub(crate) fn note_read(path: std::path::PathBuf, digest: [u8; 32]) {
+    READ.with(|c| {
+        if let Some(read) = c.borrow_mut().as_mut() {
+            read.push((path, digest));
+        }
+    });
+}
+
 /// Notes `bytes`, read from `path`, for [`recording_reads`], and checks
 /// them against [`expecting`]'s digest of `path`.
 fn check_read(path: &std::path::Path, bytes: &[u8]) -> Result<(), VizError> {
     let digest: [u8; 32] = *blake3::hash(bytes).as_bytes();
-    READ.with(|c| {
-        if let Some(read) = c.borrow_mut().as_mut() {
-            read.push((path.to_path_buf(), digest));
-        }
-    });
+    note_read(path.to_path_buf(), digest);
     let changed = EXPECTED.with(|c| {
         c.borrow()
             .as_ref()
@@ -353,7 +359,23 @@ fn targets(
     let (start, end) = note_range(id, args)?;
     let pitches = pitches(id, args)?;
     let notes = notes_in(doc, seq, lane, start, end, pitches.as_deref())?;
+    if notes.is_empty() && meets_pattern(doc, id, args)? {
+        return Err(model(super::pattern::IT_IS_A_PATTERN));
+    }
     Ok((seq, lane, notes))
+}
+
+/// Whether a pattern plays where range command `id` changes notes.
+pub(crate) fn meets_pattern(
+    doc: &Document,
+    id: &str,
+    args: &[(String, ArgValue)],
+) -> Result<bool, VizError> {
+    let (seq, lane) = midi_track(id, doc, args)?;
+    let range = Some(note_range(id, args)?);
+    let pitches = pitches(id, args)?;
+    let pitches = pitches.as_deref();
+    Ok(super::pattern::meets(doc, seq, lane, range, pitches))
 }
 
 /// `midi.write_notes`: the notes added to the track's active take.

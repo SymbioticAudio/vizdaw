@@ -60,6 +60,17 @@ impl MediaPoolPane {
         &self.state
     }
 
+    /// The Actions menu is open.
+    pub(crate) fn menu_open(&self) -> bool {
+        self.actions_open
+    }
+
+    /// Closes the Actions menu.
+    pub(crate) fn close_menu(&mut self, cx: &mut Context<Self>) {
+        self.actions_open = false;
+        cx.notify();
+    }
+
     /// Reads the rows again when the media version moved (the window's
     /// observer calls this, only while the pane shows). Never from render.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {

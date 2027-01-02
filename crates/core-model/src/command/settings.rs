@@ -1,11 +1,12 @@
 //! Document-settings commands.
 
 use super::Report;
-use super::media::{MediaSwap, swap_media};
+use super::media::{MediaSwap, regions_using, swap_media};
 use crate::automation::AutomationTarget;
-use crate::document::{ClickSettings, Document, SongInfo};
+use crate::document::{ClickSettings, Document, MediaOrigin, SongInfo};
 use crate::error::{ModelError, Result};
 use crate::format::AudioFormat;
+use crate::ids::MediaId;
 use crate::learn::{self, LearnMap, LearnSource};
 use crate::modify::ModifyTemplate;
 use std::collections::BTreeSet;
@@ -37,7 +38,8 @@ pub enum SettingsCmd {
     SetFormat {
         /// The new format (an allowed rate).
         format: AudioFormat,
-        /// One new file per media item.
+        /// One new file per media item. A recorded loop that no region uses
+        /// may be left out.
         swaps: Vec<MediaSwap>,
     },
     /// Add a MIDI-learn map, or replace the map with the same source
@@ -118,8 +120,15 @@ fn set_format(d: &mut Document, format: AudioFormat, swaps: &[MediaSwap]) -> Res
     if format == d.settings().format {
         return Err(ModelError::invalid("the project is already in that format"));
     }
-    let items: BTreeSet<_> = d.media().keys().copied().collect();
+    let mut items: BTreeSet<_> = d.media().keys().copied().collect();
     let listed: BTreeSet<_> = swaps.iter().map(|s| s.media).collect();
+    // A looper plays files of any format, so a loop that no region uses may
+    // stay as it was recorded.
+    let may_stay = |m: &MediaId| {
+        let loops = d.media().get(m).map(|i| i.origin == MediaOrigin::Looped);
+        loops == Some(true) && regions_using(d, *m).is_empty()
+    };
+    items.retain(|m| listed.contains(m) || !may_stay(m));
     if listed != items || swaps.len() != items.len() {
         return Err(ModelError::invalid(format!(
             "a format change converts every media item once ({} given for {} items)",

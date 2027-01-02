@@ -22,6 +22,7 @@ pub mod automation;
 pub mod autowrite;
 pub mod blocks;
 pub mod bounce;
+mod bounce_in_place;
 pub mod builtin_sound;
 pub mod bundled;
 pub mod catalog;
@@ -53,6 +54,9 @@ pub mod interchange;
 pub mod jobs;
 pub mod keys;
 pub mod live;
+mod loop_to_track;
+pub mod looper;
+mod loops_out;
 pub mod media;
 pub mod metrics;
 pub mod mixer;
@@ -62,8 +66,10 @@ pub mod mpe;
 pub mod notes;
 pub mod overviews;
 pub mod passes;
+pub mod pattern;
 pub mod platform;
 pub mod plugins;
+pub mod presets;
 pub mod project_id;
 pub mod record;
 pub mod recovery;
@@ -88,6 +94,7 @@ pub mod synth_sinks;
 pub mod templates;
 #[cfg(test)]
 mod test_support;
+pub mod track_plays;
 pub mod tracks;
 pub mod translate;
 #[cfg(unix)]
@@ -107,6 +114,7 @@ pub use bounce::{
     BounceSourceRow, BouncedFileRow, ContainerRow, LOUDEST_TARGET, LoudnessRow, PEAK_CEILING,
     QUIETEST_TARGET, bounce_settings, set_bounce_settings,
 };
+pub use bounce_in_place::{InPlaceCheckRow, InPlaceReportRow, InPlaceRequestRow};
 pub use builtin_sound::BuiltinSound;
 pub use bundled::{
     DefaultEqRow, bundled_au_present, bundled_eq_name, default_eq, default_eq_note, install_multiq,
@@ -163,7 +171,7 @@ pub use interchange::{
     SmfExportRequestRow, SongInfoRow,
 };
 pub use jobs::{ImportTargetRow, JobKindRow, JobRow, JobStateRow};
-pub use keys::{BindingRow, Keymap, chord_text, key_code_for};
+pub use keys::{BindingRow, KeyPlaceRow, Keymap, chord_text, key_code_for};
 pub use live::InputInfoRow;
 pub use media::{MediaOriginRow, MediaRow, MediaUseRow, OfflineReasonRow};
 pub use metrics::{
@@ -182,16 +190,20 @@ pub use modify::{
 };
 pub use mpe::{MpeRow, MpeZoneRow};
 pub use overviews::{OverviewRows, OverviewStateRow};
+pub use pattern::{PatternHitRow, PatternRow, StepCell, StepRowRow, StepSizeRow};
 pub use record::{RecordLaneRow, RecordSpecRow, RecordStateRow, set_record_latency_trim};
 pub use recovery::RecoveryInfo;
 pub use revs::LaneRev;
 pub use selection::{SelectionRow, TickRange};
 pub use session::click::{ClickModeRow, ClickRow};
 pub use session::co_producer_mixer::CoProducerParamsRow;
+pub use session::presets::commands::{all_presets_folder, wait_for_preset_writes};
+pub use session::presets::{PresetDone, PresetWork};
 pub use session::{CopyRow, NotesRow, OpenOptions, RemovedCopiesRow, Session};
 pub use snapshot::{
-    DocSnapshot, IdleUpdate, KeySlotRow, LaneRow, ParamRow, ParamValue, PluginFormatTag,
-    PluginPresetsRow, PluginRefRow, SeqRow, SlotRow, SlotStatus, TakeRow, TransportState,
+    CurrentPreset, DocSnapshot, IdleUpdate, KeySlotRow, LaneRow, OwnPresetRow, ParamRow,
+    ParamValue, PluginFormatTag, PluginPresetsRow, PluginRefRow, PresetFrom, SeqRow, SlotRow,
+    SlotStatus, TakeRow, TransportState,
 };
 pub use stems::{StemTrackRow, StemsImportRequestRow, StemsInfoRow};
 pub use step::{
@@ -203,6 +215,7 @@ pub use strip::{
 };
 pub use synth::MeasureRow;
 pub use templates::SequenceTemplate;
+pub use track_plays::TrackPlaysRow;
 pub use tracks::TrackKindRow;
 
 /// Starts loading the Built-in Synth's sounds on a thread of their own,

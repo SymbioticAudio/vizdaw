@@ -17,10 +17,12 @@ use crate::ids::{AnyId, EventId, LaneId, SeqId, TakeId};
 use crate::midi_region::{
     Owners, copy_events, expand_regions, keep_cut, ownable, owned, set_window, uncap, window,
 };
+use crate::pattern::StepPattern;
 use crate::placement::region_refusal;
 use crate::rules::{check_event, check_event_fields, check_region_name};
 use crate::time::Tick;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 /// The refusal when no region has the split point strictly inside it.
 pub const NOTHING_TO_SPLIT: &str = "Nothing to split here";
@@ -52,6 +54,10 @@ pub const UNLOOP_BETWEEN_TO_JOIN: &str = "Unloop the region in between to join";
 
 /// The refusal when Join names an audio region.
 pub const JOIN_MIDI_ONLY: &str = "Join works on MIDI regions";
+
+/// The refusal when Join names a region with a pattern: steps and notes do
+/// not go in one region, and two patterns have their own rows.
+pub const CONVERT_TO_JOIN: &str = "Convert patterns to notes to join them";
 
 /// The most pieces SplitEvery makes of one region.
 pub const SPLIT_EVERY_MAX_PIECES: usize = 256;
@@ -93,7 +99,8 @@ pub enum RegionCmd {
     /// where they are: the ones outside the new window are hidden, not
     /// deleted. An edge that moves out makes its old cut real: the events
     /// it hid are removed and the notes it cut keep the length they were
-    /// heard with, so nothing comes back.
+    /// heard with, so nothing comes back. A pattern's hits stay in place
+    /// too, and a longer region plays more of them.
     Trim {
         /// The MIDI region.
         region: EventId,
@@ -160,7 +167,8 @@ pub enum RegionCmd {
     /// play as before: a note its old region's end cut keeps that cut, and
     /// what an edge inside the new span hid is removed. Refused with
     /// [`JOIN_NEEDS_TWO`], [`JOIN_MIDI_ONLY`], [`JOIN_ONE_TRACK`],
-    /// [`UNLOOP_TO_JOIN`], [`JOIN_SAME_MUTE`] or [`UNLOOP_BETWEEN_TO_JOIN`].
+    /// [`CONVERT_TO_JOIN`], [`UNLOOP_TO_JOIN`], [`JOIN_SAME_MUTE`] or
+    /// [`UNLOOP_BETWEEN_TO_JOIN`].
     Join {
         /// The MIDI regions.
         regions: Vec<EventId>,
@@ -221,7 +229,8 @@ pub(crate) fn apply(d: &mut Document, cmd: &RegionCmd, r: &mut Report) -> Result
 
 /// The MIDI regions Join names, each once, earliest first (then by id);
 /// refuses the list in the order: fewer than two, a non-region, audio,
-/// another track or take, a loop, mixed mutes, a looped region in between.
+/// another track or take, a pattern, a loop, mixed mutes, a looped region
+/// in between.
 fn joined(d: &Document, regions: &[EventId]) -> Result<Vec<EventId>> {
     let distinct: BTreeSet<EventId> = regions.iter().copied().collect();
     if distinct.len() < 2 {
@@ -237,6 +246,11 @@ fn joined(d: &Document, regions: &[EventId]) -> Result<Vec<EventId>> {
         let here = (loc.seq, loc.lane, loc.take);
         if *place.get_or_insert(here) != here {
             return Err(ModelError::invalid(JOIN_ONE_TRACK));
+        }
+    }
+    for id in &regions {
+        if d.event(*id)?.0.pattern().is_some() {
+            return Err(ModelError::invalid(CONVERT_TO_JOIN));
         }
     }
     for id in &regions {
@@ -371,6 +385,7 @@ fn insert_region(
         name,
         loop_count: LoopCount::Count(1),
         fill_cap: None,
+        pattern: None,
     };
     if let Some(why) = region_refusal(d, seq, lane, &body) {
         return Err(ModelError::invalid(why));
@@ -619,6 +634,14 @@ fn copy_regions(
     Ok(())
 }
 
+/// Pattern `p` for a region that starts `by` later in it: what it plays
+/// stays in place.
+pub(crate) fn pattern_from(p: &Arc<StepPattern>, by: Tick) -> Arc<StepPattern> {
+    let mut p = StepPattern::clone(p);
+    p.phase = p.phase + by;
+    Arc::new(p)
+}
+
 fn trim_region(
     d: &mut Document,
     region: EventId,
@@ -627,12 +650,19 @@ fn trim_region(
     r: &mut Report,
 ) -> Result<()> {
     let mut e = d.event(region)?.0.clone();
-    let EventBody::MidiRegion { length: l, .. } = &mut e.body else {
+    let by = start - e.tick;
+    let EventBody::MidiRegion {
+        length: l, pattern, ..
+    } = &mut e.body
+    else {
         return Err(ModelError::invalid(format!(
             "event {region} is not a MIDI region"
         )));
     };
     *l = length;
+    if let Some(p) = pattern {
+        *p = pattern_from(p, by);
+    }
     e.tick = start;
     uncap(&mut e.body);
     check_event_fields(d, &e.spec())?;
@@ -751,8 +781,9 @@ pub(crate) fn split_midi(
 /// past its end go to the last piece), and an audible note (raw tick in
 /// the window) crossing the next cut after its tick is shortened to end
 /// there; a hidden note keeps its length. Each new piece keeps the
-/// region's name, mute and overrides, with a loop count of 1.
-fn split_midi_at(
+/// region's name, mute and overrides, with a loop count of 1, and a
+/// pattern of its own that goes on where the piece starts.
+pub(crate) fn split_midi_at(
     d: &mut Document,
     region: EventId,
     cuts: &[Tick],
@@ -765,7 +796,13 @@ fn split_midi_at(
             "event {region} is not a MIDI region"
         )));
     };
-    let EventBody::MidiRegion { name, fill_cap, .. } = &src.body else {
+    let EventBody::MidiRegion {
+        name,
+        fill_cap,
+        pattern,
+        ..
+    } = &src.body
+    else {
         return Err(ModelError::invalid(format!(
             "event {region} is not a MIDI region"
         )));
@@ -811,6 +848,7 @@ fn split_midi_at(
                 name: name.clone(),
                 loop_count: LoopCount::Count(1),
                 fill_cap: cap_at.map(|c| c - *cut),
+                pattern: pattern.as_ref().map(|p| pattern_from(p, *cut - start)),
             },
         };
         check_event_fields(d, &piece.spec())?;

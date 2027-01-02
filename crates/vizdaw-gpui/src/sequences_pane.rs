@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use core_control::bindings::{self, Chord, Keymap};
+use core_control::bindings::{self, Chord, KeyPlace, Keymap};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity, Focusable,
@@ -79,6 +79,7 @@ pub(crate) fn slot_pressed(
     k: &gpui::Keystroke,
     d: &DocumentModel,
     keys: &Keymap,
+    place: KeyPlace,
     reserve: bool,
 ) -> Option<u64> {
     let mac = cfg!(target_os = "macos");
@@ -93,9 +94,7 @@ pub(crate) fn slot_pressed(
     }
     let chord = chord_of(k, mac)?;
     let seq = slot_at(chord, &d.snapshot().sequences)?;
-    keys.lookup(chord, d.step_entry_on(), reserve)
-        .is_none()
-        .then_some(seq)
+    keys.lookup(chord, place, reserve).is_none().then_some(seq)
 }
 
 /// A template item copying `name`'s tracks (`:65`).
@@ -202,6 +201,11 @@ pub(crate) struct PaneState {
 }
 
 impl PaneState {
+    /// Whether a menu of it is open: what [`Self::close_menu`] closes.
+    pub(crate) fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
     /// Closes the open menu. Whether one was open.
     pub(crate) fn close_menu(&mut self) -> bool {
         self.menu.take().is_some()
@@ -321,6 +325,7 @@ fn draw_menu(
             "sequences-menu",
             entries,
             &menu.open,
+            None,
             on_open,
             on_close,
             scope,
@@ -768,5 +773,40 @@ impl DocumentWindow {
             }
             cx.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vizdaw_ffi::snapshot::KeySlotRow;
+
+    /// A song from before the Step Editor had keys can hold its key as a
+    /// slot: there the Step Editor's command wins, elsewhere the slot.
+    #[test]
+    fn a_slot_gives_way_to_the_step_editors_key_in_it() {
+        let mut keys = Keymap::default();
+        let q = Chord::of_slot("q", 0).unwrap();
+        keys.bind("pattern.toggle_step", &[q], false).unwrap();
+        let fake = std::sync::Arc::new(vizdaw_app::testing::demo_fake());
+        let mut d = DocumentModel::new(fake).unwrap();
+        let mut s = d.snapshot().clone();
+        s.version += 1;
+        let seq = s.sequences[0].id;
+        s.sequences[0].keyboard_slot = Some(KeySlotRow {
+            key: "q".into(),
+            modifiers: 0,
+        });
+        d.apply(s);
+        let press = gpui::Keystroke::parse("q").unwrap();
+        let pressed = |step_editor| {
+            let place = KeyPlace {
+                step_editor,
+                ..KeyPlace::default()
+            };
+            slot_pressed(&press, &d, &keys, place, false)
+        };
+        assert_eq!(pressed(false), Some(seq));
+        assert_eq!(pressed(true), None);
     }
 }

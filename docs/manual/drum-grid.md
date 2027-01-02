@@ -11,6 +11,8 @@ commands: [editors.drum_grid, editors.drum_grid_window, drum.add_row, drum.renam
 The Drum Grid shows a drum track as one row per drum sound, with hits on a step grid.
 Each row plays one note, such as a kick or a snare, and can play on its own destination. [[cmd:editors.drum_grid]] opens it in the bottom pane, and [[cmd:editors.drum_grid_window]] in its own window. If the shown sequence has no drum track yet, the grid asks you to choose a MIDI or instrument track to use.
 
+To build a beat from steps, with rows of different lengths or hits spread evenly, use the [Step Editor](step-editor.md#step-editor-or-drum-grid).
+
 ## Rows
 
 The row headers at the left show each row's name, the destination its notes play on (dimmed when it is the track's own), and its note number.
@@ -34,6 +36,12 @@ The **View** setting chooses how the grid draws hits.
 - **Timeline:** each hit at its exact time and length, for playing that is not on the grid.
 
 [[cmd:drum.timeline]] switches between the two.
+
+## Patterns on a drum track
+
+A pattern's hits show dimmed, with a dashed outline, on the rows that play the same notes. You cannot select, move or erase them here: a pattern is changed in the [Step Editor](step-editor.md). Painting inside a pattern is refused, and the status line offers **Convert to Notes**, which makes the pattern an ordinary region you can edit here.
+A track that becomes a drum track gets a row for each of its patterns' notes, with the pattern's row names.
+If a pattern plays a note that no row plays, a line under the bar says so. Muted hits are only an outline.
 
 ## Velocity
 

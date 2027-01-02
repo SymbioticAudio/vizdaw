@@ -63,6 +63,33 @@ impl Resampler {
                 "{channels} channels can't be converted to another rate"
             )));
         }
+        let (mut resampler, half) = Resampler::between(from, to, channels)?;
+
+        // Output frame k is read at input frame (k + 1) · from / to − filter / 2
+        // (the library steps before it reads). With `lead` zeros in front, the
+        // frame that falls on input frame 0 is a whole number whenever
+        // (filter / 2 + lead) · to is divisible by from. Between odd rates that
+        // would take too many zeros: there it is rounded, half a frame at most.
+        let step = from / gcd(from, to);
+        let lead = if step <= MAX_LEAD {
+            (step - half % step) % step
+        } else {
+            0
+        };
+        let first = scale_frames(u64::from(half + lead), from, to);
+
+        resampler.skip = (first as usize).saturating_sub(1);
+        // All that these give is skipped, so the sink is never called.
+        let zeros = vec![0.0; lead as usize * usize::from(channels)];
+        resampler.push(&zeros, &mut |_| Ok(()))?;
+        resampler.pushed = 0;
+        Ok(resampler)
+    }
+
+    /// A bare converter that makes `to` frames of every `from`, whatever
+    /// their rates, and half its filter's length. Nothing is skipped: output
+    /// frame k is read at input frame (k + 1) · from / to − that half.
+    fn between(from: u32, to: u32, channels: u16) -> Result<(Resampler, u32), MediaError> {
         let channels = usize::from(channels);
         let mut block = BLOCK;
         while block as u64 * u64::from(to) > MAX_BLOCK_OUT * u64::from(from) {
@@ -87,37 +114,19 @@ impl Resampler {
         )
         .map_err(failed)?;
 
-        // Output frame k is read at input frame (k + 1) · from / to − filter / 2
-        // (the library steps before it reads). With `lead` zeros in front, the
-        // frame that falls on input frame 0 is a whole number whenever
-        // (filter / 2 + lead) · to is divisible by from. Between odd rates that
-        // would take too many zeros: there it is rounded, half a frame at most.
-        let half = (filter / 2) as u32;
-        let step = from / gcd(from, to);
-        let lead = if step <= MAX_LEAD {
-            (step - half % step) % step
-        } else {
-            0
-        };
-        let first = scale_frames(u64::from(half + lead), from, to);
-
-        let mut resampler = Resampler {
+        let resampler = Resampler {
             from,
             to,
             channels,
             input: vec![0.0; block * channels],
             filled: 0,
             output: vec![0.0; inner.output_frames_max() * channels],
-            skip: (first as usize).saturating_sub(1),
+            skip: 0,
             pushed: 0,
             given: 0,
             inner,
         };
-        // All that these give is skipped, so the sink is never called.
-        let zeros = vec![0.0; lead as usize * channels];
-        resampler.push(&zeros, &mut |_| Ok(()))?;
-        resampler.pushed = 0;
-        Ok(resampler)
+        Ok((resampler, (filter / 2) as u32))
     }
 
     /// Takes the next frames: whole frames, any number. Non-finite samples
@@ -198,6 +207,6 @@ fn failed(e: impl std::fmt::Display) -> MediaError {
     MediaError::Unsupported(format!("sample-rate conversion failed: {e}"))
 }
 
-fn gcd(a: u32, b: u32) -> u32 {
+pub(crate) fn gcd(a: u32, b: u32) -> u32 {
     if b == 0 { a } else { gcd(b, a % b) }
 }

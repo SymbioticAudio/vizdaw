@@ -322,10 +322,11 @@ fn follow(
 // MARK: Rows and lanes
 
 impl DocumentModel {
-    /// The shown sequence's display rows: each track, then its open lanes.
-    /// With no lane open anywhere, one row per track (no reads).
+    /// The shown sequence's display rows: each track that is not hidden,
+    /// then its open lanes. With no lane open anywhere, one row per track
+    /// (no reads).
     pub fn arrange_rows(&self) -> Vec<DisplayRow> {
-        let tracks: Vec<u64> = self.lanes().iter().map(|l| l.id).collect();
+        let tracks: Vec<u64> = self.visible_lanes().map(|l| l.id).collect();
         let open = match self.selected_seq() {
             Some(seq) if !self.layout().automation_lanes.is_empty() => tracks
                 .iter()
@@ -1063,7 +1064,9 @@ impl DocumentModel {
     /// The lane in use, while it is open in the shown sequence.
     pub(crate) fn used_lane(&self) -> Option<UsedLane> {
         self.arrange_lanes.used.filter(|u| {
-            self.selected_seq() == Some(u.seq) && self.arrange_lane_shows(u.seq, u.lane, u.target)
+            self.selected_seq() == Some(u.seq)
+                && self.visible_lanes().any(|l| l.id == u.lane)
+                && self.arrange_lane_shows(u.seq, u.lane, u.target)
         })
     }
 
@@ -1232,7 +1235,9 @@ impl DocumentModel {
     /// selected first), on a segment moves both its ends, with Option on
     /// a segment bends it (a lane that cannot curve does nothing), and on
     /// empty space draws a rubber band; the Pencil draws freehand and the
-    /// Eraser sweeps. Nothing is sent before release.
+    /// Eraser sweeps. Nothing is sent before release. On a locked track
+    /// only the rubber band draws. A drag whose track hid or was locked
+    /// meanwhile does nothing more, even once the track is back.
     pub fn lane_drag(
         &mut self,
         seq: u64,
@@ -1255,6 +1260,9 @@ impl DocumentModel {
             self.arrange_lanes.drag = None;
             return;
         };
+        if self.lane_hidden(seq, lane) || self.lane_drag_refused(seq, lane, &d.kind) {
+            d.kind = LaneDragKind::Nothing;
+        }
         d.to = to;
         let snap = self.layout().snap;
         follow(&mut d, view, &snap, &self.lane_meter(seq));
@@ -1267,6 +1275,9 @@ impl DocumentModel {
         let Some(d) = self.arrange_lanes.drag.take() else {
             return false;
         };
+        if self.lane_hidden(d.seq, d.lane) {
+            return false;
+        }
         let (seq, lane, t) = (d.seq, d.lane, d.target);
         let changed = self.lane_released(d, to, view);
         self.use_lane(seq, lane, t);
@@ -1329,6 +1340,26 @@ impl DocumentModel {
         }
     }
 
+    /// The drag's track may have hidden, or been locked, which the status
+    /// line says: its drag then does nothing more (kept, so that the held
+    /// press does not begin another). A rubber band goes on under a lock.
+    pub(crate) fn drop_stopped_lane_drag(&mut self) {
+        let Some(mut d) = self.arrange_lanes.drag.take() else {
+            return;
+        };
+        if self.lane_hidden(d.seq, d.lane) || self.lane_drag_refused(d.seq, d.lane, &d.kind) {
+            d.kind = LaneDragKind::Nothing;
+        }
+        self.arrange_lanes.drag = Some(d);
+    }
+
+    /// Whether a drag of `kind` would edit track `lane`, which is locked:
+    /// the status line then says so.
+    fn lane_drag_refused(&mut self, seq: u64, lane: u64, kind: &LaneDragKind) -> bool {
+        !matches!(kind, LaneDragKind::Band { .. } | LaneDragKind::Nothing)
+            && self.refuse_locked(&[(seq, lane)])
+    }
+
     /// Escape: the drag goes, nothing sent.
     pub fn lane_cancel(&mut self) {
         self.arrange_lanes.drag = None;
@@ -1369,8 +1400,12 @@ impl DocumentModel {
         self.edit(set_shape_command(vec![id], shape))
     }
 
-    /// The target lane `slot` of track `lane` shows.
+    /// The target lane `slot` of track `lane` shows; none while the track
+    /// is hidden, so no press or menu acts on it.
     fn lane_target(&self, seq: u64, lane: u64, slot: usize) -> Option<AutomationTargetRow> {
+        if self.lane_hidden(seq, lane) {
+            return None;
+        }
         self.arrange_lanes(seq, lane).get(slot).copied()
     }
 
@@ -1486,6 +1521,13 @@ impl DocumentModel {
             },
             (Tool::Pencil, _) => LaneDragKind::Draw { points: vec![] },
             (Tool::Eraser, _) => LaneDragKind::Erase,
+        };
+        // Kept as a drag that does nothing, so that the held press does
+        // not begin another.
+        let kind = if self.lane_drag_refused(seq, lane, &kind) {
+            LaneDragKind::Nothing
+        } else {
+            kind
         };
         Some(LaneDrag {
             seq,

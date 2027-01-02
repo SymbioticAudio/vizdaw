@@ -193,6 +193,34 @@ fn looped_doc() -> Document {
     .doc
 }
 
+/// One sequence of 200 tracks with 250 sixteenth notes each, every second
+/// one locked when `locked`, and a media item so that every edit settles.
+fn wide_doc(locked: bool) -> Document {
+    let mut r = DocumentRepr::from(big_doc());
+    let mut next = 0u64;
+    let mut lanes = Vector::new();
+    for l in 0..200u64 {
+        let mut lane = Lane::new(LaneId(l), TakeId(l), format!("Track {l}"));
+        lane.locked = locked && l % 2 == 1;
+        let take = lane.takes.get_mut(0).unwrap();
+        for i in 0..250i64 {
+            let ev = EventSpec::new(
+                Tick(i * PPQ / 4),
+                EventBody::note((i % 88) as u8 + 21, 30_000, Tick(PPQ / 8)),
+            )
+            .with_id(EventId(next));
+            next += 1;
+            take.events.insert(ev.key(), ev);
+        }
+        lanes.push_back(lane);
+    }
+    r.sequences = vec![Sequence::new(SeqId(0), "Wide", lanes)];
+    r.counters.lane = 200;
+    r.counters.take = 200;
+    r.counters.event = next;
+    Document::from_parts(r).unwrap()
+}
+
 fn benches(c: &mut Criterion) {
     let big = big_doc();
     let edit = Command::Event(EventCmd::SetVelocity {
@@ -202,6 +230,48 @@ fn benches(c: &mut Criterion) {
     c.bench_function("one edit on 100k events", |b| {
         b.iter(|| apply(black_box(&big), black_box(&edit)).unwrap())
     });
+
+    // What the lock costs: an edit on an unlocked track near the end, and
+    // one that changes no track.
+    for locked in [false, true] {
+        let wide = wide_doc(locked);
+        let half = if locked { "half" } else { "none" };
+        let edits = [
+            (
+                "one note",
+                Command::Event(EventCmd::SetVelocity {
+                    events: vec![EventId(198 * 250)],
+                    velocity: 1,
+                }),
+            ),
+            (
+                "mute a track",
+                Command::Lane(LaneCmd::SetFlags {
+                    seq: SeqId(0),
+                    lane: LaneId(198),
+                    mute: Some(true),
+                    solo: None,
+                    arm: None,
+                }),
+            ),
+            (
+                "every unlocked note",
+                Command::Event(EventCmd::SetVelocity {
+                    events: (0..200u64)
+                        .step_by(2)
+                        .flat_map(|l| l * 250..(l + 1) * 250)
+                        .map(EventId)
+                        .collect(),
+                    velocity: 1,
+                }),
+            ),
+        ];
+        for (what, edit) in edits {
+            c.bench_function(&format!("200 tracks, {half} locked: {what}"), |b| {
+                b.iter(|| apply(black_box(&wide), black_box(&edit)).unwrap())
+            });
+        }
+    }
 
     let song = nested_song();
     let filter = ViewFilter::default();

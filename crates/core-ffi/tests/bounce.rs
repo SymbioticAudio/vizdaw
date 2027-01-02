@@ -11,12 +11,14 @@ use core_engine::fixtures::{Builder, Q};
 use core_media::caf::{CafReader, CafWriter, WriteMode};
 use core_media::import::{FileImporter, MediaImporter};
 use core_model::automation::AutomationTarget;
-use core_model::command::{Command, LaneCmd, MixerCmd, SettingsCmd};
+use core_model::command::{Command, LaneCmd, MixerCmd, PatternCmd, SettingsCmd};
 use core_model::document::Document;
-use core_model::event::{EventBody, Fade};
+use core_model::event::{EventBody, Fade, LoopCount};
 use core_model::format::{AudioFormat, BitDepth};
-use core_model::ids::{SeqId, StripId};
+use core_model::ids::{SeqId, StepRowId, StripId};
 use core_model::mixer::{AuxSend, Output, ParamId, PluginFormat, PluginRef, StripKind};
+use core_model::pattern::{Step, StepPattern, StepRow, StepSize};
+use core_model::time::Tick;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -1778,4 +1780,88 @@ fn a_check_needs_no_destination_yet() {
     assert!(p.s.bounce_check(nowhere.clone()).unwrap().frames > 0);
     let e = p.s.bounce(nowhere).unwrap_err().to_string();
     assert!(e.contains("choose a file or Add to project"), "{e}");
+}
+
+/// The mix, then the audio track's and the instrument's stems, of a song
+/// with a looped, swung pattern on an instrument, as it is or converted to
+/// notes.
+fn pattern_bounces(converted: bool) -> Vec<Vec<i64>> {
+    let mut synth = StripId(0);
+    let p = project(|b, seq, _| {
+        let (dest, _) = b
+            .plugin_dest("Drums", plugin("vizdaw.test.synth4", "Test Synth 4-Out"))
+            .unwrap();
+        synth = b.strip_of(StripKind::Instrument(dest)).unwrap();
+        let lane = b.lane(seq, "Beat", Some(dest)).unwrap();
+        // The test synth plays one note at a time: no two hits together.
+        let row = |note, steps: [(u16, u8); 4]| StepRow {
+            id: StepRowId(u64::from(note)),
+            name: "Row".into(),
+            note,
+            dest: None,
+            mute: false,
+            size: StepSize::Sixteenth,
+            hit_len: 60,
+            steps: steps
+                .iter()
+                .map(|&(velocity, repeats)| Step { velocity, repeats })
+                .collect(),
+        };
+        let pattern = StepPattern {
+            phase: Tick(Q / 4),
+            swing: 66,
+            rows: vec![
+                row(48, [(50_000, 1), (0, 1), (0, 1), (20_000, 3)]),
+                row(60, [(0, 1), (40_000, 2), (0, 1), (0, 1)]),
+            ],
+        };
+        let body = EventBody::MidiRegion {
+            length: Tick(4 * Q),
+            name: Some("Beat".into()),
+            loop_count: LoopCount::Count(2),
+            fill_cap: None,
+            pattern: Some(Arc::new(pattern)),
+        };
+        let region = b.event(seq, lane, 4 * Q, body).unwrap();
+        if converted {
+            let regions = vec![region];
+            b.run(Command::Pattern(PatternCmd::ToNotes { regions }))
+                .unwrap();
+        }
+    });
+    idle_until(&p.s, |s| {
+        s.plugin_slots().unwrap()[0].status == SlotStatus::Live
+    });
+    let run = |req: BounceRequestRow| -> Vec<Vec<i64>> {
+        let j = wait_job(&p.s, p.s.bounce(req).unwrap());
+        assert_eq!(j.state, JobStateRow::Done, "{j:?}");
+        assert!(j.problems.is_empty(), "{j:?}");
+        let files = p.s.bounce_result(j.id).unwrap().unwrap().files;
+        files
+            .iter()
+            .map(|f| read_wav(Path::new(&f.path)).5)
+            .collect()
+    };
+    let mut out = run(mix_to(&p, &p.dir.path().join("mix.wav")));
+    let folder = p.dir.path().join("stems");
+    std::fs::create_dir(&folder).unwrap();
+    out.extend(run(BounceRequestRow {
+        source: BounceSourceRow::Stems {
+            strips: vec![p.path, synth.0],
+        },
+        ..mix_to(&p, &folder)
+    }));
+    out
+}
+
+#[test]
+fn bounce_and_stems_equal_converted_notes() {
+    let _g = serial();
+    let pattern = pattern_bounces(false);
+    let notes = pattern_bounces(true);
+    assert_eq!(pattern.len(), 3);
+    for (k, (a, b)) in pattern.iter().zip(&notes).enumerate() {
+        assert!(a.iter().any(|x| *x != 0), "file {k} sounds");
+        assert!(a == b, "file {k} differs");
+    }
 }

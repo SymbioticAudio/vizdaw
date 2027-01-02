@@ -385,11 +385,28 @@ fn the_co_producer_socket_gates_and_the_developer_socket_refuses_co_producer_cal
     assert!(commands.iter().all(|c| c["id"] != "ui.theme"), "{list}");
     assert!(commands.iter().all(|c| c["class"] != "refused"), "{list}");
     assert!(commands.iter().any(|c| c["id"] == "track.new_audio"));
+    assert!(list.get("loopers").is_none(), "{list}");
+    // The front song has a looper: its commands show, and where it is.
+    let looper = json!({"slot": 7, "strip": "Guitar"});
+    server.lock().unwrap().set_loopers(vec![looper.clone()]);
+    let list = c.call("commands.list", json!({}), LONG).unwrap();
+    let commands = list["commands"].as_array().unwrap();
+    assert!(commands.iter().any(|c| c["id"] == "looper.loop_1"));
+    assert_eq!(list["loopers"], json!([looper]));
+    // The pattern commands show from the start where the app offers
+    // patterns, else once a song has one.
+    let listed = commands.iter().any(|c| c["id"] == "pattern.get");
+    assert_eq!(listed, core_control::pattern::OFFERED);
+    server.lock().unwrap().set_has_pattern(true);
+    let list = c.call("commands.list", json!({}), LONG).unwrap();
+    let commands = list["commands"].as_array().unwrap();
+    assert!(commands.iter().any(|c| c["id"] == "pattern.get"));
     // One screenshot a second.
     let stop = Arc::new(AtomicBool::new(false));
     let app = fake_app(Arc::clone(&server), Arc::clone(&stop), |c| match c {
         Command::UiScreenshot { path: None, .. } => Some(json!({"path": "/x.png"})),
         Command::CoProducerBegin { name, .. } => Some(json!({"begun": name})),
+        Command::CoProducerPreview { .. } => Some(json!({})),
         other => panic!("the app got {other:?}"),
     });
     assert_eq!(
@@ -408,6 +425,11 @@ fn the_co_producer_socket_gates_and_the_developer_socket_refuses_co_producer_cal
             .unwrap(),
         json!({"begun": "x"})
     );
+    // Hiding and locking tracks reach the app once it offers them.
+    let lock = json!({"id": "track.set_flags", "params": {"seq": 1, "lane": 2, "locked": true}});
+    let r = c.call("co_producer.preview", json!({"commands": [lock]}), LONG);
+    let refused = matches!(&r, Err(CallError::Reply(e)) if e.code == ErrorCode::InvalidParams);
+    assert_eq!(refused, !core_control::track_flags::OFFERED, "{r:?}");
     stop.store(true, Ordering::SeqCst);
     app.join().unwrap();
 

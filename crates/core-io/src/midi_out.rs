@@ -18,6 +18,7 @@ use crate::clip::{ClipEvent, ClipFile};
 use crate::report::{ItemKind, Report};
 use crate::smf::{Division, SmfEvent, SmfFile, SmfTrack};
 use crate::ump::{self, BANK_METADATA, BANK_PERFORMANCE, MAX_FLEX_TEXT_BYTES};
+use crate::unlocked::unlocked;
 use core_engine::input_fx::{CENTER, Expr, LiveMsg, NoteExpr, up7, up32};
 use core_engine::midi1::{
     Class, Midi1Msg, bend14, note_on_velocity, release_velocity, translate, value7,
@@ -25,12 +26,13 @@ use core_engine::midi1::{
 use core_engine::mpe::{MpeEncoder, configuration};
 use core_model::command::{Command, LaneCmd, RegionCmd, SequenceCmd, apply};
 use core_model::document::{DestKind, Document};
-use core_model::event::{EventBody, LoopCount, PerNoteKind, TextKind};
+use core_model::event::{Event, EventBody, LoopCount, PerNoteKind, TextKind};
 use core_model::ids::{DestId, EventId, LaneId, SeqId};
 use core_model::lane::{Lane, LaneInput};
 use core_model::meter::{KeySig, Meter};
 use core_model::mpe::MpeConfig;
-use core_model::query::{ResolvedEvent, flatten, seq_length};
+use core_model::pattern::StepPattern;
+use core_model::query::{ResolvedEvent, flatten, lane_has_pattern, seq_length};
 use core_model::rules::MAX_TICKS;
 use core_model::selection::ViewFilter;
 use core_model::sequence::{SeqLength, Sequence};
@@ -75,6 +77,9 @@ const VELOCITIES: &str = "Velocities rounded to 7 bits (MIDI file)";
 const VALUES: &str = "Controller, pressure and pitch bend values rounded (MIDI file)";
 pub(crate) const MUTED: &str = "Muted notes";
 pub(crate) const OUTSIDE: &str = "Events outside the sequence";
+/// The report item for step patterns, whose hits are written as notes
+/// (Changed; by track).
+pub const PATTERNS: &str = "Patterns became notes";
 const ATTRIBUTES: &str = "Note attributes";
 const SYSEX8: &str = "8-bit SysEx";
 const DRUM_ROWS: &str = "Drum row names";
@@ -224,6 +229,19 @@ pub(crate) fn source<'a>(
         let Some(take) = l.active() else { continue };
         let limit = l.length.map_or(i64::MAX, |t| t.0);
         for e in take.events.values() {
+            // A pattern's hits, of one pass as an owned note is.
+            if !e.mute
+                && let (Some(p), EventBody::MidiRegion { length, .. }) = (e.pattern(), &e.body)
+            {
+                for h in p.hits(*length) {
+                    let heard = p.rows.get(h.row).is_some_and(|r| !r.mute);
+                    let at = e.tick.0.saturating_add(h.at.0);
+                    let plays = at.saturating_add(l.play_shift.0);
+                    if heard && at < limit && (plays < lo || plays >= len) {
+                        report.add(ItemKind::LeftOut, OUTSIDE, Some(l.name.clone()));
+                    }
+                }
+            }
             if e.mute || e.tick.0 >= limit || !carried(&e.body) {
                 continue;
             }
@@ -248,6 +266,26 @@ pub(crate) fn source<'a>(
         lanes,
         played,
     })
+}
+
+/// Lists the tracks of `lanes` that play a pattern's hit at a tick that is
+/// `written`: the file has the hits as notes.
+pub(crate) fn patterns_became_notes<'a>(
+    doc: &Document,
+    lanes: impl IntoIterator<Item = &'a Lane>,
+    played: &BTreeMap<LaneId, Vec<ResolvedEvent>>,
+    written: impl Fn(i64) -> bool,
+    report: &mut Report,
+) {
+    let is_hit = |r: &ResolvedEvent| {
+        let last = r.path.last().and_then(|s| doc.event(s.event).ok());
+        written(r.tick.0) && last.is_some_and(|(e, _)| e.pattern().is_some())
+    };
+    for l in lanes {
+        if lane_has_pattern(doc, l) && played.get(&l.id).is_some_and(|v| v.iter().any(is_hit)) {
+            report.add(ItemKind::Changed, PATTERNS, Some(l.name.clone()));
+        }
+    }
 }
 
 /// What export does not carry beyond the events (spec §7.1's listed
@@ -347,7 +385,9 @@ fn cut_reference_notes(
     }
     let (seq, len) = (s.id, seq_length(copy, s.id).map_or(i64::MAX, |t| t.0));
     let lo = s.start_offset.0.checked_neg().unwrap_or(i64::MIN);
-    let mut wide = copy.clone();
+    let Ok(mut wide) = unlocked(copy, seq) else {
+        return;
+    };
     let mut cmds = vec![
         Command::Sequence(SequenceCmd::SetStartOffset {
             seq,
@@ -441,8 +481,9 @@ fn carried(b: &EventBody) -> bool {
 }
 
 /// Notes of `lanes` that do not play because they or a reference holding
-/// them are muted; inside references, notes of muted or unsoloed tracks
-/// too. `top` tracks play whatever their own mute and solo.
+/// them are muted, and the hits of one pass of a muted pattern or row;
+/// inside references, notes of muted or unsoloed tracks too. `top` tracks
+/// play whatever their own mute and solo.
 fn muted_notes<'a>(
     doc: &Document,
     lanes: impl Iterator<Item = &'a Lane>,
@@ -458,6 +499,7 @@ fn muted_notes<'a>(
         for e in take.events.values() {
             let add = match &e.body {
                 EventBody::Note { .. } => u64::from(silent || e.mute),
+                EventBody::MidiRegion { .. } => pattern_hits(e, !silent && !e.mute),
                 EventBody::Reference { seq, .. } => {
                     if stack.contains(seq) {
                         0
@@ -482,7 +524,21 @@ fn muted_notes<'a>(
     n
 }
 
-/// Every note of `s`'s active takes, through its references.
+/// The hits of one pass of `e`'s pattern: all, or its muted rows' only.
+fn pattern_hits(e: &Event, muted_rows: bool) -> u64 {
+    let (Some(p), EventBody::MidiRegion { length, .. }) = (e.pattern(), &e.body) else {
+        return 0;
+    };
+    if !muted_rows {
+        return p.hit_count(*length);
+    }
+    let mut muted = StepPattern::clone(p);
+    muted.rows.retain(|r| r.mute);
+    muted.hit_count(*length)
+}
+
+/// Every note and pattern hit of `s`'s active takes, through its
+/// references.
 fn all_notes(doc: &Document, s: &Sequence, stack: &mut Vec<SeqId>) -> u64 {
     let mut n = 0u64;
     for e in s
@@ -493,6 +549,7 @@ fn all_notes(doc: &Document, s: &Sequence, stack: &mut Vec<SeqId>) -> u64 {
     {
         let add = match &e.body {
             EventBody::Note { .. } => 1,
+            EventBody::MidiRegion { .. } => pattern_hits(e, false),
             EventBody::Reference { seq, .. } if !stack.contains(seq) => match doc.sequence(*seq) {
                 Ok(target) => {
                     stack.push(*seq);
@@ -906,6 +963,13 @@ pub fn to_smf_until(
     }
     let mut report = Report::default();
     let src = source(doc, o.seq, &o.lanes, &mut report)?;
+    patterns_became_notes(
+        doc,
+        src.lanes.iter().copied(),
+        &src.played,
+        |_| true,
+        &mut report,
+    );
     let s = src.seq;
     other_info(doc, s, &mut report);
     short_first_bar(s, &mut report);
@@ -1614,6 +1678,7 @@ pub fn to_clip_until(
     };
     let r = &mut report;
     let inside = |t: i64| t >= origin.tick && end.is_none_or(|e| t < e);
+    patterns_became_notes(doc, [lane], &src.played, inside, r);
 
     let mut header = Vec::new();
     let mut items: Vec<Item<ClipEvent>> = Vec::new();

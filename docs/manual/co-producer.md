@@ -31,8 +31,13 @@ The sheet "Allow Co-Producer to Change Your Song?" lists the changes. **Don't Al
 
 ## Always allow an app
 
-Tick **Always allow <app>** on the sheet to let that app change your songs without asking from then on.
+Tick **Always allow <app>** on the sheet to let that app change your songs without asking from then on. Renaming or deleting one of your [presets](presets.md) is still asked about every time, because Undo cannot bring the file back.
 When VizDAW cannot confirm which program is asking, such as a command-line tool, it warns first: any program you run from a terminal could use this approval. Choose **Always Allow Anyway** only if you accept that. Settings ▸ Co-Producer lists every standing approval with **Revoke**, and **Revoke All**. Approvals are kept in the system's password store. On Linux every caller counts as unconfirmed.
+
+## Locked and hidden tracks
+
+Co-Producer cannot change what is on a locked track. It is told which track is locked, and nothing is changed.
+It may lock and hide tracks: its own without asking, yours after your yes. Unlocking a track always needs your yes, on its own tracks too, and even for an app you always allow. So does an Undo or Redo that would unlock a track, or change or delete a locked one. You can use [[cmd:track.lock]] yourself at any time.
 
 ## One undo step per request
 
@@ -63,9 +68,11 @@ The records stay on this computer, outside your songs. Your assistant sees total
 
 Co-Producer can use VizDAW's [built-in effects](built-in-effects.md) on any system, so its recipes work even when you have no third-party plug-ins. It names them `builtin:` and the effect's ID, such as `builtin:compressor` or `builtin:channel-eq`.
 - Its plug-in list shows the built-in effects first, each with a category: EQ, dynamics, reverb, delay, modulation, distortion or utility. When no installed plug-in fits a job, it uses a built-in one and says so.
-- Reading an effect's parameters gives their units, choices and, for built-in effects, preset names. It can read Gain Reduction to tell you how hard a compressor is working.
-- `mixer.load_preset` loads a built-in effect's preset by name, as one undo step. Like setting a parameter, it asks first on your strips and needs no yes on its own.
+- Reading an effect's parameters gives their units, choices and, for built-in effects, factory preset names. For any plug-in it gives the names of your own [presets](presets.md). It can read Gain Reduction to tell you how hard a compressor is working.
+- `mixer.load_preset` loads a factory preset or one of your own by name, as one undo step. Like setting a parameter, it asks first on your strips and needs no yes on its own.
+- It can save a sound as a new preset, but never replaces one. It always asks before it renames or deletes one of yours, also when you always allow the app, and a deleted one goes to the Trash. Undoing a request does not take away a preset it saved.
 - Recipes such as a drum bus, a shared reverb or a delay into a reverb name the built-in effects. "Keep the master from clipping" puts the Limiter on the master; the master is yours, so it asks first.
+- It can set up the [Looper](looper.md), but asks before it presses a loop button or clears a loop.
 
 ## Note writing commands
 
@@ -75,6 +82,8 @@ These commands write MIDI with exact values. Co-Producer uses them, through a pr
 - [[cmd:midi.move_notes]] moves notes in time and pitch.
 - [[cmd:midi.set_notes]] sets the length, velocity, mute or channel of notes.
 - [[cmd:midi.write_controller]] writes controller, pitch bend, pressure or program change points.
+
+For a beat it can make a pattern of steps instead. See [The Step Editor](step-editor.md#patterns-and-coproducer).
 
 ## Testing hook
 

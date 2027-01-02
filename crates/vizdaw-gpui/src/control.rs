@@ -60,7 +60,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use core_control::bindings::{self, Chord};
+use core_control::bindings::{self, Chord, KeyPlace};
 use core_control::keys::{self, KeyStroke};
 use core_control::params::WindowRef;
 use core_control::registry::ArgValue;
@@ -93,7 +93,7 @@ use crate::transport_fields::NO_FIELDS;
 
 pub mod co_producer;
 pub(crate) mod files;
-pub use files::QuitsWithLastWindow;
+pub use files::{QuitsWithLastWindow, show_presets_folder};
 mod measure;
 #[cfg(test)]
 mod tests;
@@ -167,6 +167,10 @@ pub trait CallSource {
     fn epoch(&self) -> u64 {
         0
     }
+    /// The front song's loopers, for the channel's command list.
+    fn set_loopers(&self, _loopers: Vec<Value>) {}
+    /// Whether the front song has a pattern, likewise.
+    fn set_has_pattern(&self, _has: bool) {}
 }
 
 /// The channel a call came on (Swift `Deferred.server`).
@@ -248,6 +252,10 @@ pub fn channel_on(cx: &App) -> bool {
 fn set_channel_on(cx: &mut App) {
     if !channel_on(cx) {
         cx.set_global(ChannelOn(true));
+        // What may not show under the channel goes now.
+        if let Some(app) = AppState::try_global(cx) {
+            cx.notify(app.entity_id());
+        }
     }
 }
 
@@ -520,9 +528,21 @@ pub fn handle(command: &Command, cx: &mut App) -> Handled {
         {
             files::run_plugins(id, args, cx)
         }
+        Command::CommandRun { id, args, window }
+            if vizdaw_app::presets::IDS.contains(&id.as_str()) =>
+        {
+            match target(window.as_ref(), cx) {
+                Ok(entry) => files::run_preset(id, args, &entry, cx),
+                Err(e) => Handled::Reply(Err(e)),
+            }
+        }
         // A Region command: Reload's import is answered when it ends, as
-        // `media.import`'s.
-        Command::CommandRun { id, args, window } if menus::is_region(id) => {
+        // `media.import`'s; so are To Track and Bounce in Place.
+        Command::CommandRun { id, args, window }
+            if menus::is_region(id)
+                || id == "looper.to_track"
+                || vizdaw_app::bounce_in_place::is_command(id) =>
+        {
             let entry = match target(window.as_ref(), cx) {
                 Ok(entry) => entry,
                 Err(e) => return Handled::Reply(Err(e)),
@@ -735,7 +755,8 @@ fn answer(command: &Command, cx: &mut App) -> Result<Value, ControlError> {
 fn manual_search(query: &str, limit: u32, cx: &App) -> Value {
     let app = AppState::global(cx).read(cx);
     let keymap = app.keys.keymap();
-    let results: Vec<Value> = core_control::manual::search(query, limit as usize)
+    let in_song = app.store.in_song();
+    let results: Vec<Value> = core_control::manual::search_beside(query, limit as usize, in_song)
         .into_iter()
         .map(|h| {
             let command = h.command.map(|id| {
@@ -832,6 +853,18 @@ fn run_command(
                 .and_then(|d| vizdaw_app::view::media_users(args, d))?;
             let mut out = ran_json(id, doc, entry, None, None);
             out["regions"] = users["regions"].clone();
+            return Ok(out);
+        }
+        // A pattern as text, read from the document likewise.
+        vizdaw_app::pattern_commands::GET => {
+            let pattern = app
+                .read(cx)
+                .store
+                .document(doc)
+                .ok_or_else(closed)
+                .and_then(|d| vizdaw_app::pattern_commands::get(args, d))?;
+            let mut out = ran_json(id, doc, entry, None, None);
+            out["pattern"] = pattern;
             return Ok(out);
         }
         // Close Detail Editor aimed at an editor window closes that window
@@ -1464,6 +1497,8 @@ fn mixer_state(target: StateTarget, doc: DocId, cx: &App) -> Result<Value, Contr
             "momentary_lufs": tenth(l.momentary), "short_term_lufs": tenth(l.short_term),
             "integrated_lufs": tenth(l.integrated), "true_peak_dbtp": tenth(l.true_peak),
         });
+        // What the loops are and do.
+        json["loopers"] = json!(d.loopers_json());
     }
     Ok(json)
 }
@@ -1882,7 +1917,8 @@ fn end_broken_drag(doc: Option<DocId>, cx: &mut App) {
 /// A mouse down and up at window point `at` (top-left origin, in points),
 /// through the window's hit-testing as a user's click: the element under
 /// it handles it, as a real press there would. `ui.click {point}` and
-/// `ui.click {element}` both end here.
+/// `ui.click {element}` both end here. A click with a count sends every
+/// click of it, as a hand does; a click that closes the window is the last.
 fn click_at(
     any: AnyWindowHandle,
     at: gpui::Point<gpui::Pixels>,
@@ -1891,40 +1927,47 @@ fn click_at(
     modifiers: keys::Modifiers,
     cx: &mut App,
 ) -> Result<Value, ControlError> {
-    let count = count.max(1) as usize;
     let button = match button {
         Button::Left => MouseButton::Left,
         Button::Right => MouseButton::Right,
     };
     let modifiers = gpui_modifiers(modifiers);
-    // Through the window, not its view: the click's handlers update the
-    // view, which a view update would hold.
     let _channel = ChannelClick::begin();
-    any.update(cx, |_, window, cx| {
-        window.dispatch_event(
-            PlatformInput::MouseDown(MouseDownEvent {
-                button,
-                position: at,
-                modifiers,
-                click_count: count,
-                first_mouse: false,
-            }),
-            cx,
-        );
-        window.dispatch_event(
-            PlatformInput::MouseUp(MouseUpEvent {
-                button,
-                position: at,
-                modifiers,
-                click_count: count,
-            }),
-            cx,
-        );
-    })
-    .map_err(|_| gone())?;
+    let mut events = 0;
+    for click_count in 1..=count.max(1) as usize {
+        // The next click lands on what the one before it left there.
+        if click_count > 1 && fresh_frame(any, cx).is_err() {
+            break;
+        }
+        // Through the window, not its view: the click's handlers update the
+        // view, which a view update would hold.
+        any.update(cx, |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button,
+                    position: at,
+                    modifiers,
+                    click_count,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button,
+                    position: at,
+                    modifiers,
+                    click_count,
+                }),
+                cx,
+            );
+        })
+        .map_err(|_| gone())?;
+        events += 2;
+    }
     Ok(json!({
         "window": number(any),
-        "events": 2,
+        "events": events,
         "x": f32::from(at.x),
         "y": f32::from(at.y),
     }))
@@ -1992,6 +2035,23 @@ fn key_strokes(
         if let Some(id) = bound_command(entry, k, cx)
             && !closes_itself(entry, id)
         {
+            // A preset key opens a menu or a dialog on the plug-in window.
+            if vizdaw_app::presets::IDS.contains(&id) {
+                crate::plugin_windows::preset_key(id, entry.handle, cx)?;
+                sent += 1;
+                continue;
+            }
+            // In a plug-in window this key shows that plug-in's folder.
+            if id == vizdaw_app::plugin_prefs::SHOW_PRESETS_FOLDER
+                && let Some(h) = entry
+                    .handle
+                    .downcast::<crate::plugin_windows::PluginWindowView>()
+            {
+                let slot = h.read_with(cx, |v, _| v.slot()).map_err(|_| gone())?;
+                show_presets_folder(slot, entry.doc, cx);
+                sent += 1;
+                continue;
+            }
             // A Region key runs as the keyboard runs it, through the
             // window (Ruling 9: Open with no editor says so in the status
             // line and never asks).
@@ -2005,8 +2065,9 @@ fn key_strokes(
                 sent += 2;
                 continue;
             }
-            // These scroll the window to the track, as the keyboard's do.
-            if commands::TRACK_STEPS.contains(&id)
+            // These scroll the window to the track, as the keyboard's do;
+            // the Step Editor's keys run in the window that has it.
+            if (commands::TRACK_STEPS.contains(&id) || menus::is_step_editor_key(id))
                 && let Some(h) = entry.document_window()
             {
                 h.update(cx, |v, window, cx| {
@@ -2099,10 +2160,21 @@ fn delivers(code: ErrorCode) -> bool {
 
 /// The command stroke `k` runs in `entry`'s window, by the app's keymap
 /// (the one the key bindings are made from): step entry's chords first
-/// while it is on (the number row skipped while "reserve number row"
-/// keeps it the locators'), then the global ones. A plain key (no ⌘ or
+/// while it is on, then the Step Editor's while it has the keyboard (the
+/// number row skipped while "reserve number row" keeps it the locators'),
+/// then the global ones. A plain key (no ⌘ or
 /// ⌃) while a text field has the keyboard runs none: it is typed.
-fn bound_command(entry: &WindowEntry, k: &KeyStroke, cx: &App) -> Option<&'static str> {
+fn bound_command(entry: &WindowEntry, k: &KeyStroke, cx: &mut App) -> Option<&'static str> {
+    let window = entry.document_window();
+    let place = window.and_then(|h| h.update(cx, |v, w, cx| v.key_place(w, cx)).ok());
+    let place = place.unwrap_or_else(|| KeyPlace {
+        step_entry: AppState::global(cx)
+            .read(cx)
+            .store
+            .document(entry.doc)
+            .is_some_and(|d| d.step_entry_on()),
+        step_editor: false,
+    });
     let s = AppState::global(cx).read(cx);
     let typing = s
         .store
@@ -2112,10 +2184,6 @@ fn bound_command(entry: &WindowEntry, k: &KeyStroke, cx: &App) -> Option<&'stati
     if typing && !m.command && !m.control {
         return None;
     }
-    let step_entry = s
-        .store
-        .document(entry.doc)
-        .is_some_and(|d| d.step_entry_on());
     let reserve = s.keys.reserve_number_row(&s.prefs);
     let mut mods = 0;
     for (on, bit) in [
@@ -2131,7 +2199,7 @@ fn bound_command(entry: &WindowEntry, k: &KeyStroke, cx: &App) -> Option<&'stati
     let chord = Chord::new(k.key_code, mods)?;
     // As the keyboard: off macOS a ⌃ chord a ⌘ chord owns runs the ⌘ one.
     let chord = menus::owner(&chord, s.keys.keymap(), cfg!(target_os = "macos")).unwrap_or(chord);
-    let id = s.keys.keymap().lookup(chord, step_entry, reserve);
+    let id = s.keys.keymap().lookup(chord, place, reserve);
     // A text field takes these before the pane does, so they go in as the
     // keys they are.
     if id.is_some_and(menus::text_key) {
@@ -2150,7 +2218,7 @@ fn bound_command(entry: &WindowEntry, k: &KeyStroke, cx: &App) -> Option<&'stati
     }
     // Step entry's keys win over the List's and the Piano Roll's own
     // (Delete is Delete Last Step there too, as Swift's key monitor).
-    if step_entry && id.is_some_and(|id| STEP_COMMANDS.contains(&id)) {
+    if place.step_entry && id.is_some_and(|id| STEP_COMMANDS.contains(&id)) {
         return id;
     }
     // The List's table, with the keyboard, takes Return (it edits the

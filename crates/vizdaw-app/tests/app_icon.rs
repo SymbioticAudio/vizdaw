@@ -117,6 +117,7 @@ const TABLE_TAIL: &[(AppIcon, &str, IconSet, &str)] = &[
     (MonitorAuto, "monitor.auto", S, "monitor-auto"),
     (MonitorInput, "monitor.input", S, "monitor"),
     (MonitorOff, "monitor.off", S, "monitor-off"),
+    (Locked, "track.locked", S, "lock"),
 ];
 
 fn all_rows() -> Vec<(AppIcon, &'static str, IconSet, &'static str)> {
@@ -149,8 +150,8 @@ fn widths(svg: &str) -> Vec<f32> {
 #[test]
 fn the_table_is_complete_and_each_case_has_its_role_set_and_file() {
     let rows = all_rows();
-    assert_eq!(rows.len(), 89, "the table has one row per case");
-    assert_eq!(AppIcon::ALL.len(), 89);
+    assert_eq!(rows.len(), 90, "the table has one row per case");
+    assert_eq!(AppIcon::ALL.len(), 90);
     let listed: Vec<AppIcon> = rows.iter().map(|r| r.0).collect();
     for &i in AppIcon::ALL {
         assert_eq!(
@@ -281,11 +282,11 @@ fn the_icon_pins_agree() {
     let readme = read("assets/icons/README.md");
     assert!(readme.contains("symbiotic-design 0.2.4 (commit e6855b9)"));
     assert!(readme.contains(
-        "`standard/razor.svg` (the Split tool) is from symbiotic-design 0.2.5 (commit 503bf2f)"
+        "`standard/razor.svg` (the Split tool) and `standard/lock.svg` (a locked track) are from symbiotic-design 0.2.5 (commit 503bf2f)"
     ));
     let notices = read("../../scripts/third-party-notices.sh");
     assert!(notices.contains("symbiotic-design 0.2.4, icons/standard and icons/angular"));
-    assert!(notices.contains("razor.svg from 0.2.5"));
+    assert!(notices.contains("razor.svg and lock.svg from 0.2.5"));
     assert!(notices.contains("ported from symbiotic-design 0.2.3"));
     for (name, text) in [("brand", brand), ("readme", readme), ("notices", notices)] {
         assert!(!text.contains("fe1e8fe"), "{name}");
@@ -312,7 +313,7 @@ fn every_copied_file_is_used_and_is_a_house_svg() {
         }
     }
     assert_eq!(on_disk, used);
-    assert_eq!(used.iter().filter(|(s, _)| *s == S).count(), 71);
+    assert_eq!(used.iter().filter(|(s, _)| *s == S).count(), 72);
     assert_eq!(used.iter().filter(|(s, _)| *s == A).count(), 16);
     for &i in AppIcon::ALL {
         let src = i.plain_source();

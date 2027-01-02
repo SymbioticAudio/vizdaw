@@ -584,7 +584,20 @@ fn handler() -> Option<ComPtr<IComponentHandler>> {
     HANDLER.lock().ok()?.as_ref().map(|h| h.0.clone())
 }
 
+/// Whether controllers made from now on leave [`HANDLER`] as it is.
+static HANDLER_HELD: AtomicBool = AtomicBool::new(false);
+
+/// Edits keep coming from the controller that is the latest now (`on` not
+/// 0), whatever is made or dropped after it.
+#[unsafe(no_mangle)]
+pub extern "C" fn vizdaw_test_vst3_hold_handler(on: u8) {
+    HANDLER_HELD.store(on != 0, Ordering::SeqCst);
+}
+
 fn set_handler(h: Option<ComPtr<IComponentHandler>>) {
+    if HANDLER_HELD.load(Ordering::SeqCst) {
+        return;
+    }
     if let Ok(mut g) = HANDLER.lock() {
         *g = h.map(Handler);
     }
@@ -2543,6 +2556,19 @@ impl Vst3Probe {
         }
         .unwrap();
         f(memo);
+    }
+
+    /// [`Vst3Probe::edit`] goes on coming from the controller that is the
+    /// latest now, though others are made after it: a copy of the plug-in
+    /// that renders. To be let go before that one is dropped.
+    pub fn hold_editor(&self, on: bool) {
+        // SAFETY: the exported function takes a `u8`.
+        let f = unsafe {
+            self.0
+                .get::<extern "C" fn(u8)>(b"vizdaw_test_vst3_hold_handler\0")
+        }
+        .unwrap();
+        f(u8::from(on));
     }
 
     /// The patch the user picks has this gain (normalised) too, and the

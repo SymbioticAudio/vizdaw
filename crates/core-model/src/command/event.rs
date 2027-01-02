@@ -2,6 +2,7 @@
 
 use super::Report;
 use crate::automation::AutomationTarget;
+use crate::diff::region_name;
 use crate::document::Document;
 use crate::error::{ModelError, Result};
 use crate::event::{Event, EventBody, EventSpec, PerNoteCtl, PerNoteKind};
@@ -19,6 +20,12 @@ use crate::shape::SegmentShape;
 use crate::thin::Thinning;
 use crate::time::Tick;
 use std::collections::BTreeSet;
+use std::sync::Arc;
+
+/// What an edit of notes says when it meets a region with a pattern; the
+/// refusal when there is nothing else to edit.
+pub const PATTERNS_LEFT: &str =
+    "Patterns were left as they are. Convert them to notes to change them.";
 
 /// Event-level edits. Commands that take several events apply to each;
 /// fields that do not apply to an event's kind leave it unchanged.
@@ -47,7 +54,9 @@ pub enum EventCmd {
         /// Destination lane.
         to_lane: Option<(SeqId, LaneId)>,
     },
-    /// Set note / poly-pressure pitch.
+    /// Set note / poly-pressure pitch. This, `SetVelocity`,
+    /// `SetDuration`, `Resize` and `TransposeInScale` leave patterns alone
+    /// ([`PATTERNS_LEFT`]).
     SetPitch {
         /// The events.
         events: Vec<EventId>,
@@ -96,7 +105,9 @@ pub enum EventCmd {
         /// Mute flag.
         mute: bool,
     },
-    /// Nudge in time and pitch (pitch clamps at 0 and 127).
+    /// Nudge in time and pitch (pitch clamps at 0 and 127). The notes of a
+    /// pattern's rows move too, muted ones as well; refused when two rows
+    /// would end on one note.
     Nudge {
         /// The events.
         events: Vec<EventId>,
@@ -106,7 +117,8 @@ pub enum EventCmd {
         semitones: i8,
     },
     /// Copy events into their own lanes, moved by `ticks`; notes and poly
-    /// pressure transposed by `semitones` (clamped at 0 and 127).
+    /// pressure transposed by `semitones` (clamped at 0 and 127), and
+    /// patterns' rows as in `Nudge`.
     Duplicate {
         /// The events.
         events: Vec<EventId>,
@@ -166,7 +178,8 @@ pub enum EventCmd {
         stepped: BTreeSet<AutomationTarget>,
     },
     /// Replace an event's position, routing, mute and body, keeping its ID
-    /// and lane; the kind cannot change (plan 4c: one list edit).
+    /// and lane; the kind cannot change (plan 4c: one list edit). A region
+    /// keeps its pattern when `spec` has none.
     Replace {
         /// The event.
         event: EventId,
@@ -249,9 +262,74 @@ pub fn note_name(n: u8) -> String {
     format!("{name}{}", i32::from(n / 12) - 1)
 }
 
-/// Adds a pitch-shifted copy of `p`, clamped to 0..=127.
+/// `p` moved `by` semitones, clamped to 0..=127.
 pub(crate) fn shift_pitch(p: u8, by: i32) -> u8 {
     u8::try_from((i32::from(p) + by).clamp(0, 127)).unwrap_or(127)
+}
+
+/// Moves the notes of all rows of a pattern, muted ones too.
+fn shift_rows(body: &mut EventBody, by: i32) {
+    if by != 0
+        && let EventBody::MidiRegion {
+            pattern: Some(p), ..
+        } = body
+    {
+        for row in &mut Arc::make_mut(p).rows {
+            row.note = shift_pitch(row.note, by);
+        }
+    }
+}
+
+/// Refuses, by the name of region `id`, its new state `ev` when two rows of
+/// its pattern have the same note and destination.
+pub(crate) fn check_rows(d: &Document, id: EventId, ev: &Event) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    let mut rows = ev.pattern().into_iter().flat_map(|p| &p.rows);
+    if rows.all(|r| seen.insert((r.note, r.dest))) {
+        return Ok(());
+    }
+    Err(ModelError::invalid(format!(
+        "Two rows of \"{}\" would play the same note. Nothing was changed.",
+        region_name(d, d.event(id)?.0)
+    )))
+}
+
+/// [`check_rows`] for `events` moved `by` semitones.
+fn check_shifted(d: &Document, events: &[EventId], by: i32) -> Result<()> {
+    for id in events {
+        let mut ev = d.event(*id)?.0.clone();
+        shift_rows(&mut ev.body, by);
+        check_rows(d, *id, &ev)?;
+    }
+    Ok(())
+}
+
+/// For an edit of notes that does not change a pattern's rows: says so when
+/// `events` names one, and refuses when it names nothing else.
+fn leave_patterns(d: &Document, events: &[EventId], r: &mut Report) -> Result<()> {
+    let mut patterns = 0;
+    for id in events {
+        patterns += usize::from(d.event(*id)?.0.pattern().is_some());
+    }
+    if patterns > 0 {
+        if patterns == events.len() {
+            return Err(ModelError::invalid(PATTERNS_LEFT));
+        }
+        r.warnings.push(PATTERNS_LEFT.to_string());
+    }
+    Ok(())
+}
+
+/// [`edit_events`] for an edit that leaves patterns alone
+/// ([`leave_patterns`]).
+fn edit_notes(
+    d: &mut Document,
+    ids: &[EventId],
+    r: &mut Report,
+    f: impl FnMut(&mut Event) -> Result<()>,
+) -> Result<()> {
+    leave_patterns(d, ids, r)?;
+    edit_events(d, ids, r, f)
 }
 
 /// If `id` is a note on a drum lane with no matching row, adds a row.
@@ -457,10 +535,10 @@ fn move_events(
     rehome(d, events, r)
 }
 
-/// Copies of `events` in their own takes, moved by `ticks` and with notes
-/// and poly pressure transposed by `semitones`. A copy owned by a copied
-/// region is owned by that region's copy; the others start in their
-/// source's region and are re-homed like moved events.
+/// Copies of `events` in their own takes, moved by `ticks` and with notes,
+/// poly pressure and patterns' rows transposed by `semitones`. A copy owned
+/// by a copied region is owned by that region's copy; the others start in
+/// their source's region and are re-homed like moved events.
 fn duplicate_events(
     d: &mut Document,
     events: &[EventId],
@@ -468,6 +546,7 @@ fn duplicate_events(
     semitones: i8,
     r: &mut Report,
 ) -> Result<()> {
+    check_shifted(d, events, i32::from(semitones))?;
     let unique: BTreeSet<EventId> = events.iter().copied().collect();
     let sources: Vec<Event> = unique
         .iter()
@@ -492,6 +571,7 @@ fn duplicate_events(
         }
         copy.tick = copy.tick + ticks;
         uncap(&mut copy.body);
+        shift_rows(&mut copy.body, i32::from(semitones));
         match &mut copy.body {
             EventBody::Note { pitch, .. } | EventBody::PolyPressure { pitch, .. } => {
                 *pitch = shift_pitch(*pitch, i32::from(semitones))
@@ -598,17 +678,22 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
         }
         EventCmd::Move { delta, to_lane, .. } => move_events(d, targets, *delta, *to_lane, r)?,
         EventCmd::Replace { event, spec } => {
-            let (kind, loc) = {
+            let (kind, loc, stored) = {
                 let (e, l) = d.event(*event)?;
-                (e.body.kind(), l)
+                (e.body.kind(), l, e.pattern().cloned())
             };
             if kind != spec.body.kind() {
                 return Err(ModelError::invalid("an edit cannot change an event's kind"));
             }
-            check_event(d, loc.seq, spec)?;
+            let mut spec = spec.clone();
+            // Only a pattern command takes a pattern away.
+            if let EventBody::MidiRegion { pattern, .. } = &mut spec.body {
+                *pattern = pattern.take().or(stored);
+            }
+            check_event(d, loc.seq, &spec)?;
             let before = spans(d, &[*event])?;
             let owner = d.event(*event)?.0.region;
-            let mut ev = spec.clone().with_id(*event);
+            let mut ev = spec.with_id(*event);
             ev.region = owner;
             uncap_if_placed(d.event(*event)?.0, &mut ev);
             // A cut note given a new start and no new length keeps the one
@@ -632,7 +717,7 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
             ensure_drum_row(d, *event, r)?;
             rehome_changed(d, &before, r)?;
         }
-        EventCmd::SetPitch { pitch, .. } => edit_events(d, targets, r, |e| {
+        EventCmd::SetPitch { pitch, .. } => edit_notes(d, targets, r, |e| {
             match &mut e.body {
                 EventBody::Note { pitch: p, .. } | EventBody::PolyPressure { pitch: p, .. } => {
                     *p = *pitch
@@ -641,13 +726,13 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
             }
             Ok(())
         })?,
-        EventCmd::SetVelocity { velocity, .. } => edit_events(d, targets, r, |e| {
+        EventCmd::SetVelocity { velocity, .. } => edit_notes(d, targets, r, |e| {
             if let EventBody::Note { velocity: v, .. } = &mut e.body {
                 *v = *velocity;
             }
             Ok(())
         })?,
-        EventCmd::SetDuration { duration, .. } => edit_events(d, targets, r, |e| {
+        EventCmd::SetDuration { duration, .. } => edit_notes(d, targets, r, |e| {
             if let EventBody::Note { duration: v, .. } = &mut e.body {
                 *v = *duration;
             }
@@ -697,12 +782,14 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
         EventCmd::Nudge {
             ticks, semitones, ..
         } => {
+            check_shifted(d, targets, i32::from(*semitones))?;
             if *ticks != Tick::ZERO {
                 hear(d, targets)?;
             }
             let before = spans(d, targets)?;
             edit_events(d, targets, r, |e| {
                 e.tick = e.tick + *ticks;
+                shift_rows(&mut e.body, i32::from(*semitones));
                 match &mut e.body {
                     EventBody::Note { pitch, .. } | EventBody::PolyPressure { pitch, .. } => {
                         *pitch = shift_pitch(*pitch, i32::from(*semitones))
@@ -717,6 +804,7 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
             ticks, semitones, ..
         } => duplicate_events(d, targets, *ticks, *semitones, r)?,
         EventCmd::Resize { delta, .. } => {
+            leave_patterns(d, targets, r)?;
             if *delta != Tick::ZERO {
                 // A region named here stands for its notes: none is carried.
                 let notes: Vec<EventId> = targets
@@ -746,7 +834,7 @@ pub(crate) fn apply(d: &mut Document, cmd: &EventCmd, r: &mut Report) -> Result<
             if mask & 0x0fff == 0 {
                 return Err(ModelError::range("scale.mask", mask));
             }
-            edit_events(d, targets, r, |e| {
+            edit_notes(d, targets, r, |e| {
                 match &mut e.body {
                     EventBody::Note { pitch, .. } | EventBody::PolyPressure { pitch, .. } => {
                         *pitch = scale_step(*pitch, i32::from(*steps), *root, *mask)

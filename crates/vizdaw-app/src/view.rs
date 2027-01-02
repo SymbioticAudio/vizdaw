@@ -16,6 +16,7 @@ use crate::document::DocumentModel;
 use crate::editor::{
     DetailEditorKind, EditorLayout, MainView, PaneSide, PaneState, PaneView, off_list,
 };
+use crate::hidden_tracks::NOT_CHANGED;
 
 /// `ui.pane` from a key or the menu: it needs its arguments.
 pub const SET_PANE_NEEDS: &str = "Set Pane needs `pane` and a `view`, `shown` or `size`.";
@@ -255,7 +256,10 @@ fn run_pane(args: &[(String, ArgValue)], doc: &mut DocumentModel) -> Result<Ran,
     let mut kind = None;
     let mut view = None;
     if let Some(sent) = sent {
-        kind = DetailEditorKind::ALL.into_iter().find(|k| k.name() == sent);
+        let in_song = doc.has_pattern();
+        kind = DetailEditorKind::ALL
+            .into_iter()
+            .find(|k| k.name() == sent && k.is_available(in_song));
         view = if kind.is_some() {
             Some(PaneView::Editor)
         } else {
@@ -287,8 +291,8 @@ fn run_pane(args: &[(String, ArgValue)], doc: &mut DocumentModel) -> Result<Ran,
 /// (`ui.pane` and the pane's picker): text edits end, the pane is set,
 /// then an editor kind opens the detail (or is remembered with no
 /// target), and a given `shown` wins over the detail's showing the
-/// bottom pane. A view off the pane's list is refused before anything
-/// changes: the refusal is returned.
+/// bottom pane. A view off the pane's list, or an editor the app does not
+/// offer, is refused before anything changes: the refusal is returned.
 pub fn choose(
     side: PaneSide,
     view: PaneView,
@@ -302,6 +306,9 @@ pub fn choose(
     if !side.views(setup).contains(&view) {
         return Err(off_list(view.name(), side, setup));
     }
+    if let Some(kind) = kind.filter(|k| !k.is_available(doc.has_pattern())) {
+        return Err(off_list(kind.name(), side, setup));
+    }
     doc.end_pane_edits();
     let mut set = Ok(());
     doc.update_layout(|l| set = l.views.set_pane(side, Some(view), shown, size, setup));
@@ -309,15 +316,15 @@ pub fn choose(
     let Some(kind) = kind else {
         return Ok(());
     };
-    let target = doc
-        .layout()
-        .detail
-        .as_ref()
-        .map(|d| d.target)
-        .or_else(|| doc.detail_target());
+    let target = doc.layout().detail.as_ref().map(|d| d.target);
+    let target = match kind {
+        DetailEditorKind::StepEditor => doc.step_editor_target(target),
+        _ => target.or_else(|| doc.detail_target()),
+    };
     match target {
         Some(t) => doc.open_detail_in(t, Some(kind), setup),
-        None => doc.update_layout(|l| l.last_kind = kind),
+        None if kind.is_remembered() => doc.update_layout(|l| l.last_kind = kind),
+        None => {}
     }
     if let Some(on) = shown {
         doc.update_layout(|l| l.views.setup_mut(setup).bottom.shown = on);
@@ -339,6 +346,7 @@ pub fn view_name(p: &PaneState, l: &EditorLayout) -> &'static str {
 /// `midi`, `inspector`, `nothing`, `hidden` or its view's name).
 pub fn layout_row(doc: &DocumentModel, strips: &[StripRow], dests: &[DestRow]) -> LayoutStateRow {
     let l = doc.layout();
+    let in_song = doc.has_pattern();
     let views = MainView::ALL
         .into_iter()
         .map(|main| ViewPanesRow {
@@ -358,6 +366,7 @@ pub fn layout_row(doc: &DocumentModel, strips: &[StripRow], dests: &[DestRow]) -
                             .flat_map(|v| match v {
                                 PaneView::Editor => DetailEditorKind::ALL
                                     .iter()
+                                    .filter(|k| k.is_available(in_song))
                                     .map(|k| k.name().to_owned())
                                     .collect::<Vec<_>>(),
                                 v => vec![v.name().to_owned()],
@@ -416,15 +425,32 @@ impl StripFocus {
         if let Some(path) = lane.audio_out {
             return find(StripKindRow::AudioPath { path });
         }
-        let d = lane.midi_dest?;
+        StripFocus::strip_of_dest(lane.midi_dest?, dests, strips)
+    }
+
+    /// The strip destination `d` is heard through; `None` for an external
+    /// one.
+    pub(crate) fn strip_of_dest(d: u64, dests: &[DestRow], strips: &[StripRow]) -> Option<u64> {
         let dest = dests.iter().find(|x| x.id == d)?;
-        if dest.plugin.is_some() {
-            return find(StripKindRow::Instrument { dest: d });
-        }
-        if dest.external {
+        let kind = if dest.plugin.is_some() {
+            StripKindRow::Instrument { dest: d }
+        } else if dest.external {
             return None;
-        }
-        find(StripKindRow::BuiltinSynth)
+        } else {
+            StripKindRow::BuiltinSynth
+        };
+        strips.iter().find(|s| s.kind == kind).map(|s| s.id)
+    }
+
+    /// Whether an extra output of the instrument whose main strip is
+    /// `main` is soloed.
+    pub(crate) fn extra_output_solos(main: &StripRow, strips: &[StripRow]) -> bool {
+        let StripKindRow::Instrument { dest } = main.kind else {
+            return false;
+        };
+        strips.iter().any(|s| {
+            s.solo && matches!(s.kind, StripKindRow::InstrumentOutput { dest: d, .. } if d == dest)
+        })
     }
 
     /// The first of the focused lanes decides.
@@ -501,15 +527,22 @@ pub const PANE_NO_MIXER: &str = "The mixer of this document could not be read.";
 /// `PaneContent.insertPlugin`, `M/PaneContent.swift:237-253`): in the Mix
 /// view the one selected strip (not master), else the left pane's strip;
 /// in the Arrange view the left pane's strip first. The refusal is the
-/// status line's text: no mixer ([`PANE_NO_MIXER`]; the mixer is made
-/// first if need be), or no strip ([`PANE_NO_STRIP`]).
+/// status line's text: no mixer, or none as the song is now
+/// ([`PANE_NO_MIXER`]; it is made or read again first if need be), no
+/// strip ([`PANE_NO_STRIP`]), or the strip of a hidden track that nothing
+/// shows ([`NOT_CHANGED`]).
 pub fn pane_insert_target(doc: &mut DocumentModel) -> Result<u64, &'static str> {
     if !doc.ensure_mixer() {
         return Err(PANE_NO_MIXER);
     }
+    // What is hidden now, also with no mixer in view. What was hidden at
+    // the last read is no answer.
+    if !doc.with_mixer(|m, d| m.catch_up(d)).unwrap_or(false) {
+        return Err(PANE_NO_MIXER);
+    }
     let m = doc.mixer().ok_or(PANE_NO_MIXER)?;
     let master = m.master().map(|s| s.id);
-    let picked = doc.selected_strips();
+    let picked = m.acted_strips(doc);
     let selected = (picked.len() == 1)
         .then(|| picked.first().copied())
         .flatten()
@@ -523,7 +556,11 @@ pub fn pane_insert_target(doc: &mut DocumentModel) -> Result<u64, &'static str> 
     } else {
         from_lane.or(selected)
     };
-    strip.ok_or(PANE_NO_STRIP)
+    match strip {
+        None => Err(PANE_NO_STRIP),
+        Some(id) if !m.strip_in_sight(doc, id) => Err(NOT_CHANGED),
+        Some(id) => Ok(id),
+    }
 }
 
 /// `plugin`, picked in the right pane's Plug-ins view, goes on the end of

@@ -1,7 +1,7 @@
 //! The manual and the command registry stay in step: every command is
 //! documented, every id and link resolves, upcoming pages say so.
-use core_control::manual::{Block, Inline, Page, Status, pages};
-use core_control::registry::{COMMANDS, find};
+use core_control::manual::{Block, Inline, Page, Status, is_hidden, pages};
+use core_control::registry::{COMMANDS, InSong, find};
 use std::collections::BTreeSet;
 
 fn spans(b: &Block) -> &[Inline] {
@@ -34,6 +34,8 @@ fn every_registry_command_has_a_manual_entry() {
         .filter(|c| !documented.contains(c.id))
         // Registered only with the feature, deliberately not in front matter.
         .filter(|c| !(cfg!(feature = "multiq-install") && c.id == "plugins.install_multiq"))
+        // Not offered yet: the manual says nothing of it.
+        .filter(|c| !core_control::track_flags::is_hidden(c.id))
         .map(|c| c.id.to_string())
         .collect();
     check(hits, "commands with no manual entry");
@@ -144,6 +146,13 @@ fn upcoming_pages_say_so_in_the_index() {
                 .is_some_and(|at| l[at + link.len()..].trim() == "*(upcoming)*")
         });
         let listed = text.lines().any(|l| l.contains(&link));
+        // The index is always there, so a page Help hides is not in it.
+        if is_hidden(p, InSong::default()) {
+            if listed {
+                hits.push(format!("{}.md is hidden but in the index", p.slug));
+            }
+            continue;
+        }
         match (p.meta.status, upcoming) {
             (Status::Upcoming, false) => {
                 hits.push(format!(
@@ -212,4 +221,30 @@ fn section_text_has_no_raw_markup() {
         }
     }
     check(hits, "section text with raw markup");
+}
+
+/// The coverage page counts what its table lists, which is every command.
+#[test]
+fn the_coverage_page_counts_every_command() {
+    let text = include_str!("../../../docs/manual/COVERAGE.md");
+    let rows: Vec<Vec<&str>> = text
+        .lines()
+        .filter(|l| l.starts_with("| `"))
+        .map(|l| l.split('|').map(str::trim).collect())
+        .filter(|cells: &Vec<&str>| cells.len() == 7)
+        .collect();
+    let listed: BTreeSet<&str> = rows.iter().map(|r| r[1].trim_matches('`')).collect();
+    let hits = COMMANDS
+        .iter()
+        .filter(|c| !listed.contains(c.id))
+        .map(|c| c.id.to_string())
+        .collect();
+    check(hits, "commands the coverage page leaves out");
+    let covered = rows.iter().filter(|r| !r[4].is_empty()).count();
+    let flagged = rows.iter().filter(|r| !r[5].is_empty()).count();
+    let counts = format!(
+        "Commands: {}. Covered: {covered}. Flagged: {flagged}.",
+        rows.len()
+    );
+    assert!(text.lines().any(|l| l == counts), "not there: {counts}");
 }

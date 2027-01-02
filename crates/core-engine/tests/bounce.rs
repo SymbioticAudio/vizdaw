@@ -1,14 +1,16 @@
 //! The bounce renderer (plan 5f-2 Task 2; spec §9.1, §12.3; Rulings 4, 5,
 //! 8, 13; pre-flight C1, I3, I6, I8).
 
-use core_engine::backend::{AudioBackend, MidiPortInfo};
+use core_engine::backend::{AudioBackend, MidiPortInfo, StereoBuf};
 use core_engine::bounce::{
-    BounceSpec, BounceStats, HeardStem, SilentMidi, TAIL_QUIET_SECONDS, bounce,
+    BounceSpec, BounceStats, HeardStem, SilentMidi, StemPoint, TAIL_QUIET_SECONDS, Window, bounce,
+    window,
 };
 use core_engine::engine::{Engine, EngineConfig, SinkFactory};
 use core_engine::fixtures::{Builder, Q};
-use core_engine::graph::TestInserts;
+use core_engine::graph::{EffectNode, InsertFactory, ProcessStatus, TestInserts, TestInstrument};
 use core_engine::offline::{OfflineBackend, OfflineSinks};
+use core_engine::schedule::TempoTable;
 use core_media::caf::{CafWriter, WriteMode};
 use core_media::stream::{DiskMode, MediaFile};
 use core_model::automation::AutomationTarget;
@@ -16,8 +18,11 @@ use core_model::command::{Command, GroupCmd, MixerCmd};
 use core_model::document::Document;
 use core_model::event::{EventBody, EventSpec, Fade};
 use core_model::format::BitDepth;
-use core_model::ids::{AnyId, MediaId, SeqId, StripId};
-use core_model::mixer::{AuxSend, Output, StripKind, Swatch, db_to_gain};
+use core_model::ids::{AnyId, MediaId, PluginInstanceId, SeqId, StripId};
+use core_model::mixer::{
+    AuxSend, Output, ParamId, PluginSlot, StripKind, Swatch, db_to_gain, pan_gains,
+};
+use core_model::tempo::TempoMap;
 use core_model::time::Tick;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -156,12 +161,21 @@ struct Rig {
 }
 
 fn rig_with(doc: &Document, seq: SeqId, sinks: Box<dyn SinkFactory>) -> Rig {
+    rig_of(doc, seq, sinks, Box::new(TestInserts::new()))
+}
+
+fn rig_of(
+    doc: &Document,
+    seq: SeqId,
+    sinks: Box<dyn SinkFactory>,
+    inserts: Box<dyn InsertFactory>,
+) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     caf(&dir.path().join("a.caf"));
     let mut cfg = EngineConfig::new(48_000.0);
     cfg.disk = DiskMode::Manual;
     let (mut engine, renderer) = Engine::new(cfg, sinks).unwrap();
-    engine.set_insert_factory(Box::new(TestInserts::new()));
+    engine.set_insert_factory(inserts);
     engine.set_media(vec![MediaFile {
         id: MediaId(0),
         path: dir.path().join("a.caf"),
@@ -223,9 +237,11 @@ fn spec(end_beats: i64) -> BounceSpec {
         mix: true,
         stems: vec![],
         heard_stems: vec![],
+        stem_point: StemPoint::Post,
         start: Tick::ZERO,
         end: Tick(end_beats * Q),
         tail_cap: 480_000,
+        to_cap: false,
     }
 }
 
@@ -563,6 +579,29 @@ fn a_ring_is_kept_to_its_last_loud_frame() {
     assert!(stats.frames < 7 * QF + 12_000 + (TAIL_QUIET_SECONDS * 48_000.0) as u64);
 }
 
+/// To the limit, the silence and all: a repeat may follow it.
+#[test]
+fn a_render_to_the_cap_does_not_stop_at_silence() {
+    for ring in [None, Some("ring=12000")] {
+        let (d, seq) = doc(0, ring);
+        let mut r = rig(&d, seq);
+        let (got, stats) = run(
+            &mut r,
+            &BounceSpec {
+                tail_cap: 100_001,
+                to_cap: true,
+                ..spec(7)
+            },
+        );
+        assert_eq!((stats.tail, stats.frames), (100_001, 7 * QF + 100_001));
+        let (d, seq) = doc(0, ring);
+        let (short, _) = run(&mut rig(&d, seq), &spec(7));
+        let (same, rest) = got[0].split_at(short[0].len());
+        assert!(same == short[0].as_slice());
+        assert!(rest.iter().all(|x| *x == 0.0));
+    }
+}
+
 #[test]
 fn endless_noise_stops_at_the_cap() {
     let (d, seq) = doc(0, Some("noise=3"));
@@ -877,4 +916,430 @@ fn clicks_never_reach_a_bounce() {
         live.iter().zip(&with[..n]).any(|(x, y)| x != y),
         "live blocks click"
     );
+}
+
+/// The first frame of `x` that is not silent.
+fn first_sound(x: &[f32]) -> Option<usize> {
+    x.iter().position(|v| *v != 0.0)
+}
+
+/// The centred gain of a strip at 0 dB, per channel: the pan law's −3 dB.
+fn centre() -> (f32, f32) {
+    let (l, r) = pan_gains(0.0);
+    (l as f32, r as f32)
+}
+
+/// The stem of `strip` at `point`, both channels.
+fn stem_at(
+    d: &Document,
+    seq: SeqId,
+    strip: StripId,
+    point: StemPoint,
+    beats: i64,
+) -> (Vec<f32>, Vec<f32>) {
+    let mut r = rig(d, seq);
+    let (got, _) = run_lr(
+        &mut r,
+        &BounceSpec {
+            mix: false,
+            stems: vec![strip],
+            stem_point: point,
+            ..spec(beats)
+        },
+    );
+    got.into_iter().next().unwrap()
+}
+
+/// Bounce in place, decision 1: the tap is before the fader, the pan and
+/// the mute. A centred strip at 0 dB still applies the pan law (−3 dB), so
+/// its post stem is the pre stem times exactly that, bit for bit.
+#[test]
+fn a_pre_stem_ignores_fader_pan_and_mute() {
+    let (plain, seq) = doc(0, None);
+    let path = path_and_bus(&plain).0;
+    let mut b = Builder::from_doc(plain.clone());
+    for cmd in [
+        MixerCmd::SetGain {
+            strip: path,
+            gain_db: -12.0,
+        },
+        MixerCmd::SetPan {
+            strip: path,
+            pan: 0.5,
+        },
+        MixerCmd::SetMute {
+            strip: path,
+            mute: true,
+        },
+    ] {
+        b.mixer(cmd).unwrap();
+    }
+    let moved = b.finish();
+    let pre = stem_at(&moved, seq, path, StemPoint::Pre, 8);
+    let untouched = stem_at(&plain, seq, path, StemPoint::Pre, 8);
+    same(&pre.0, &untouched.0, "the pre stem, left");
+    same(&pre.1, &untouched.1, "the pre stem, right");
+    // The media itself, at full level.
+    assert_eq!(pre.0[(QF + 100) as usize], value(200));
+    assert_eq!(pre.1[(QF + 100) as usize], -value(200));
+    let post = stem_at(&plain, seq, path, StemPoint::Post, 8);
+    let (gl, gr) = centre();
+    let scaled = |x: &[f32], g: f32| x.iter().map(|v| v * g).collect::<Vec<f32>>();
+    same(&scaled(&pre.0, gl), &post.0, "the post stem, left");
+    same(&scaled(&pre.1, gr), &post.1, "the post stem, right");
+}
+
+/// A gain whose only parameter is its level, applied on the frame it is
+/// sent for.
+struct Level {
+    gain: f32,
+    next: Vec<(u32, f32)>,
+}
+
+impl EffectNode for Level {
+    fn latency(&self) -> u32 {
+        0
+    }
+    fn process(&mut self, frames: u32, io: &mut StereoBuf, _: Option<&StereoBuf>) -> ProcessStatus {
+        for i in 0..frames {
+            if let Some(x) = self.next.iter().rfind(|x| x.0 == i) {
+                self.gain = x.1;
+            }
+            io.left[i as usize] *= self.gain;
+            io.right[i as usize] *= self.gain;
+        }
+        self.next.clear();
+        ProcessStatus::Ok
+    }
+    fn reset(&mut self) {}
+    fn automate(&mut self, frame: u32, _: ParamId, normalized: f64) -> bool {
+        self.next.push((frame, normalized as f32));
+        true
+    }
+}
+
+/// Makes every insert a [`Level`], its automation held between points.
+struct Levels;
+
+impl InsertFactory for Levels {
+    fn make(&mut self, _: &PluginSlot, _: f64, _: u32) -> Result<Box<dyn EffectNode>, String> {
+        Ok(Box::new(Level {
+            gain: 1.0,
+            next: Vec::new(),
+        }))
+    }
+    fn param_stepped(&self, _: PluginInstanceId, _: ParamId) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_pre_stem_has_the_inserts_and_their_automation() {
+    let (d, seq) = doc(0, None);
+    let path = path_and_bus(&d).0;
+    let mut b = Builder::from_doc(d);
+    let id = b.insert(path, TestInserts::plugin("level")).unwrap();
+    let auto = b.lane(seq, "Level", None).unwrap();
+    let target = AutomationTarget::PluginParam(id, ParamId(0));
+    b.events(
+        seq,
+        auto,
+        vec![
+            EventSpec::new(Tick(0), EventBody::automation(target, 1.0)),
+            EventSpec::new(Tick(2 * Q), EventBody::automation(target, 0.5)),
+        ],
+    )
+    .unwrap();
+    let d = b.finish();
+    let mut r = rig_of(&d, seq, Box::new(OfflineSinks::new(64)), Box::new(Levels));
+    let (got, _) = run(
+        &mut r,
+        &BounceSpec {
+            mix: false,
+            stems: vec![path],
+            stem_point: StemPoint::Pre,
+            tail_cap: 0,
+            ..spec(4)
+        },
+    );
+    // The region starts at beat 1, on frame 100 of its file.
+    let full = |f: u64| value(100 + f - QF);
+    assert_eq!(got[0][47_999], full(47_999), "full level before beat 2");
+    assert_eq!(got[0][48_000], full(48_000) * 0.5, "half from beat 2");
+    assert_eq!(got[0].len(), 96_000);
+    assert_eq!(got[0][95_999], full(95_999) * 0.5, "and at beat 4's end");
+}
+
+/// With latency on the strip itself both taps line up; a strip tapped at
+/// both points in one bounce gives each source its own.
+#[test]
+fn a_pre_stem_starts_where_the_post_stem_does() {
+    let (d, seq) = doc(0, None);
+    let path = path_and_bus(&d).0;
+    let mut b = Builder::from_doc(d);
+    b.insert(path, TestInserts::plugin("latency=512")).unwrap();
+    let d = b.finish();
+    let pre = stem_at(&d, seq, path, StemPoint::Pre, 8).0;
+    let post = stem_at(&d, seq, path, StemPoint::Post, 8).0;
+    // The edge fade's first frame is 0.
+    assert_eq!(first_sound(&post), Some(QF as usize + 1));
+    assert_eq!(first_sound(&pre), first_sound(&post));
+
+    let mut r = rig(&d, seq);
+    let (got, _) = run(
+        &mut r,
+        &BounceSpec {
+            mix: false,
+            stems: vec![path],
+            heard_stems: vec![HeardStem::of(d.mixer(), path)],
+            stem_point: StemPoint::Pre,
+            ..spec(8)
+        },
+    );
+    same(&got[0], &pre, "the pre stem beside a heard stem");
+    same(&got[1], &post, "the heard stem stays after the fader");
+}
+
+/// A sidechain's key that arrives late holds the strip back though its own
+/// inserts add nothing: both taps allow for that too.
+#[test]
+fn a_pre_stem_behind_a_late_key_starts_where_the_post_stem_does() {
+    let (d, seq) = doc(0, None);
+    let path = path_and_bus(&d).0;
+    let mut b = Builder::from_doc(d);
+    let (key, _) = b
+        .plugin_dest("Key", TestInstrument::plugin("synth"))
+        .unwrap();
+    let keys = b.lane(seq, "Key", Some(key)).unwrap();
+    b.notes(seq, keys, &[(4 * Q, 60, 0xFFFF, Q)]).unwrap();
+    let source = b.strip_of(StripKind::Instrument(key)).unwrap();
+    b.insert(source, TestInserts::plugin("latency=512"))
+        .unwrap();
+    let duck = b.insert(path, TestInserts::plugin("duck")).unwrap();
+    b.mixer(MixerCmd::SetSidechain {
+        slot: duck,
+        source: Some(source),
+    })
+    .unwrap();
+    let d = b.finish();
+    let pre = stem_at(&d, seq, path, StemPoint::Pre, 8).0;
+    let post = stem_at(&d, seq, path, StemPoint::Post, 8).0;
+    // The edge fade's first frame is 0.
+    assert_eq!(first_sound(&pre), Some(QF as usize + 1));
+    assert_eq!(first_sound(&post), first_sound(&pre));
+    // The key ducks the strip on its beat, in the block that holds it (the
+    // test ducker takes a peak a block), not 512 frames later.
+    let plain = {
+        let mut b = Builder::from_doc(d);
+        b.mixer(MixerCmd::SetSidechain {
+            slot: duck,
+            source: None,
+        })
+        .unwrap();
+        stem_at(&b.finish(), seq, path, StemPoint::Pre, 8).0
+    };
+    let beat = 4 * QF as usize;
+    let ducked = pre.iter().zip(&plain).position(|(a, b)| a != b).unwrap();
+    assert!(
+        (beat - BLOCK as usize + 1..beat + 2).contains(&ducked),
+        "{ducked}"
+    );
+}
+
+#[test]
+fn the_mix_is_the_same_with_a_pre_stem_beside_it() {
+    let (d, seq) = doc_with(Opts {
+        latency: 1000,
+        send: true,
+        ramp: true,
+        ..Opts::default()
+    });
+    let path = path_and_bus(&d).0;
+    let mut a = rig(&d, seq);
+    let (alone, _) = run_lr(&mut a, &spec(8));
+    let mut b = rig(&d, seq);
+    let (beside, _) = run_lr(
+        &mut b,
+        &BounceSpec {
+            stems: vec![path],
+            stem_point: StemPoint::Pre,
+            ..spec(8)
+        },
+    );
+    assert!(first_sound(&alone[0].0).is_some());
+    same(&beside[0].0, &alone[0].0, "the mix, left");
+    same(&beside[0].1, &alone[0].1, "the mix, right");
+}
+
+/// Master's own signal can be read before its fader too.
+#[test]
+fn a_pre_stem_of_master_is_before_its_fader() {
+    let (d, seq) = doc(1000, None);
+    let master = d.mixer().master();
+    let mut b = Builder::from_doc(d.clone());
+    b.mixer(MixerCmd::SetGain {
+        strip: master,
+        gain_db: -12.0,
+    })
+    .unwrap();
+    let quiet = b.finish();
+    let pre = stem_at(&quiet, seq, master, StemPoint::Pre, 8);
+    let full = stem_at(&d, seq, master, StemPoint::Post, 8);
+    assert!(first_sound(&full.0).is_some());
+    same(&pre.0, &full.0, "master before its fader");
+}
+
+/// 120 BPM at 48 kHz: 24 000 frames a beat.
+fn table() -> TempoTable {
+    TempoTable::build(&TempoMap::default(), Tick::ZERO, 48_000.0)
+}
+
+#[test]
+fn the_window_runs_to_the_tail_limit() {
+    assert_eq!(
+        window(&table(), Tick(4 * Q), Tick(64 * Q), 48_000),
+        Window {
+            play_end: Tick(6 * Q),
+            tail_cap: 0
+        }
+    );
+}
+
+#[test]
+fn the_window_stops_at_the_song_end() {
+    assert_eq!(
+        window(&table(), Tick(4 * Q), Tick(5 * Q), 48_000),
+        Window {
+            play_end: Tick(5 * Q),
+            tail_cap: 24_000
+        }
+    );
+}
+
+/// The window never ends before the part, and the song's rest plus the
+/// tail is exactly the limit however the tick is rounded.
+#[test]
+fn the_window_holds_the_part_and_the_whole_limit() {
+    let t = table();
+    assert_eq!(
+        window(&t, Tick(4 * Q), Tick(2 * Q), 48_000),
+        Window {
+            play_end: Tick(4 * Q),
+            tail_cap: 48_000
+        },
+        "a part that ends after the song"
+    );
+    assert_eq!(
+        window(&t, Tick(4 * Q), Tick(64 * Q), 0),
+        Window {
+            play_end: Tick(4 * Q),
+            tail_cap: 0
+        },
+        "no tail"
+    );
+    for cap in 1..50u64 {
+        for last in [4 * Q, 4 * Q + 1, 4 * Q + 7] {
+            let w = window(&t, Tick(last), Tick(64 * Q), cap);
+            assert!(w.play_end >= Tick(last), "cap {cap}");
+            let end = t.tick_to_frame(w.play_end) + w.tail_cap;
+            let want = t.tick_to_frame(Tick(last)) + cap;
+            assert_eq!(end, want, "cap {cap}, last {last}");
+        }
+    }
+}
+
+/// The limit is in frames, whatever the tempo does on the way to it: 120
+/// BPM, 60 from beat 5, then a ramp from beat 6 to 180 at beat 8.
+#[test]
+fn the_window_follows_the_tempo() {
+    let mut b = Builder::new();
+    let (seq, _) = b.sequence("Song", "One", None).unwrap();
+    b.tempo(
+        seq,
+        &[
+            (0, 120, false),
+            (5 * Q, 60, false),
+            (6 * Q, 60, true),
+            (8 * Q, 180, false),
+        ],
+    )
+    .unwrap();
+    let tempo = &b.doc().sequence(seq).unwrap().tempo;
+    let t = TempoTable::build(tempo, Tick::ZERO, 48_000.0);
+    let (last, song) = (Tick(4 * Q), Tick(64 * Q));
+    // Half a beat at the new tempo; then the whole beat, to the ramp.
+    for (cap, end) in [(2 * QF, 11 * Q / 2), (3 * QF, 6 * Q)] {
+        let want = Window {
+            play_end: Tick(end),
+            tail_cap: 0,
+        };
+        assert_eq!(window(&t, last, song, cap), want, "cap {cap}");
+    }
+    let ramp = t.tick_to_frame(Tick(6 * Q))..t.tick_to_frame(Tick(8 * Q));
+    let limits = ramp.start + 1..ramp.end + 2 * QF;
+    for limit in limits.step_by(997) {
+        let w = window(&t, last, song, limit - t.tick_to_frame(last));
+        let end = t.tick_to_frame(w.play_end);
+        assert_eq!(end + w.tail_cap, limit);
+        // The last tick that is not past the limit.
+        assert!(t.tick_to_frame(w.play_end + Tick(1)) >= limit, "{limit}");
+        assert_eq!(ramp.contains(&limit), w.play_end < Tick(8 * Q), "{limit}");
+    }
+}
+
+/// A pad's echo rings on after its last region, under a key that sounds on
+/// beat 6 and ducks it: with the song running to the end of the window the
+/// tail is ducked there; when the range ends with the part it is not.
+#[test]
+fn a_tail_is_ducked_while_the_song_runs() {
+    let mut b = Builder::new();
+    let (key, _) = b
+        .plugin_dest("Key", TestInstrument::plugin("synth"))
+        .unwrap();
+    let (seq, keys) = b.sequence("Song", "Key", Some(key)).unwrap();
+    b.notes(seq, keys, &[(6 * Q, 60, 0xFFFF, Q)]).unwrap();
+    let pad = b.lane(seq, "Pad", None).unwrap();
+    let m = b.media("Media/a.caf", FRAMES, 2).unwrap();
+    let none = Fade::default();
+    b.region(seq, pad, 0, m, 100, 4 * QF, 0.0, none, none)
+        .unwrap();
+    let path = path_and_bus(b.doc()).0;
+    b.insert(path, TestInserts::plugin("ring=200000")).unwrap();
+    let duck = b.insert(path, TestInserts::plugin("duck")).unwrap();
+    let source = b.strip_of(StripKind::Instrument(key)).unwrap();
+    b.mixer(MixerCmd::SetSidechain {
+        slot: duck,
+        source: Some(source),
+    })
+    .unwrap();
+    let d = b.finish();
+    let cap = 4 * QF;
+    let w = window(&table(), Tick(4 * Q), Tick(8 * Q), cap);
+    let bounced = |end: Tick, tail_cap: u64| {
+        let mut r = rig(&d, seq);
+        let (got, _) = run(
+            &mut r,
+            &BounceSpec {
+                mix: false,
+                stems: vec![path],
+                stem_point: StemPoint::Pre,
+                end,
+                tail_cap,
+                ..spec(0)
+            },
+        );
+        got.into_iter().next().unwrap()
+    };
+    let running = bounced(w.play_end, w.tail_cap);
+    let stopped = bounced(Tick(4 * Q), cap);
+    let (before, under) = ((11 * QF / 2) as usize, (13 * QF / 2) as usize);
+    assert_eq!((running[before], stopped[before]), (0.25, 0.25));
+    // The key is 0.1, read after its own fader and pan.
+    let ducked = 0.25 * (1.0 - 0.1 * centre().0);
+    assert!(
+        (running[under] - ducked).abs() < 1e-6,
+        "{} is not {ducked}",
+        running[under]
+    );
+    assert_eq!(stopped[under], 0.25, "a stopped song sounds no key");
 }

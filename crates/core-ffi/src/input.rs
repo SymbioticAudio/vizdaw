@@ -75,6 +75,20 @@ fn push(q: &Queue, bytes: &[u8]) {
     }
 }
 
+/// A message from source `port`: what surfaces and learned maps take stays
+/// out of note input and step entry (plan 5f-1 Ruling 17).
+#[cfg(any(
+    target_os = "macos",
+    target_os = "linux",
+    windows,
+    feature = "test-hooks"
+))]
+fn hear(q: &Queue, port: core_engine::input::SourceKey, bytes: &[u8]) {
+    if !crate::surfaces::takes(port, bytes) {
+        push(q, bytes);
+    }
+}
+
 /// Notes played on MIDI sources (the app makes one).
 #[derive(uniffi::Object)]
 pub struct NoteInput {
@@ -99,17 +113,13 @@ fn listen(input: &NoteInput) -> Result<u32, VizError> {
     // Drop the old connection first: one client at a time.
     *lock(&input.listener) = None;
     let q = Arc::clone(&input.queue);
-    // Through `SourceListener`, which knows each message's port, so what
-    // surfaces and learned maps take stays out of note input and step
-    // entry (plan 5f-1 Ruling 17).
+    // Through `SourceListener`, which knows each message's port.
     let l = crate::platform::midi::SourceListener::connect_all(
         "VizDAW Note Input",
         Box::new(move |port, _: u64, b: &[u8]| {
             // A panic must not unwind into the system's MIDI thread.
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                if !crate::surfaces::takes(port, b) {
-                    push(&q, b);
-                }
+                hear(&q, port, b);
             }));
         }),
     )?;
@@ -187,6 +197,15 @@ impl NoteInput {
     pub fn inject(&self, bytes: Vec<u8>) -> Result<(), VizError> {
         ffi_guard(|| {
             push(&self.queue, &bytes);
+            Ok(())
+        })
+    }
+
+    /// Handles `bytes` as if the source named `port` sent them.
+    pub fn inject_from(&self, port: String, bytes: Vec<u8>) -> Result<(), VizError> {
+        ffi_guard(|| {
+            let port = core_engine::input::port_key(&port).into();
+            hear(&self.queue, port, &bytes);
             Ok(())
         })
     }

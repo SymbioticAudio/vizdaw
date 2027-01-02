@@ -8,7 +8,7 @@ mod support;
 
 use std::sync::Arc;
 
-use core_control::bindings::{Chord, Keymap, OPTION};
+use core_control::bindings::{Chord, KeyPlace, Keymap, OPTION};
 use core_control::registry::ArgValue;
 use core_control::{ControlError, ErrorCode};
 use support::{FakeSession, demo_fake};
@@ -575,23 +575,30 @@ fn only_rest_tie_and_delete_last_repeat() {
 #[test]
 fn step_keys_win_only_during_step_entry() {
     let keys = Keymap::default();
+    let entering = KeyPlace {
+        step_entry: true,
+        ..KeyPlace::default()
+    };
     let one = Chord::of_slot("1", 0).unwrap();
     let dot = Chord::of_slot(".", 0).unwrap();
     let alt2 = Chord::of_slot("2", OPTION).unwrap();
-    assert_eq!(keys.lookup(one, false, false), Some("locator.go_1"));
-    assert_eq!(keys.lookup(one, true, false), Some("step.whole"));
     assert_eq!(
-        keys.lookup(dot, false, false),
+        keys.lookup(one, KeyPlace::default(), false),
+        Some("locator.go_1")
+    );
+    assert_eq!(keys.lookup(one, entering, false), Some("step.whole"));
+    assert_eq!(
+        keys.lookup(dot, KeyPlace::default(), false),
         Some("transport.next_marker")
     );
-    assert_eq!(keys.lookup(dot, true, false), Some("step.dot"));
-    assert_eq!(keys.lookup(one, true, true), Some("locator.go_1"));
+    assert_eq!(keys.lookup(dot, entering, false), Some("step.dot"));
+    assert_eq!(keys.lookup(one, entering, true), Some("locator.go_1"));
     assert_eq!(
-        keys.lookup(dot, true, true),
+        keys.lookup(dot, entering, true),
         Some("step.dot"),
         "only the number row"
     );
-    assert_eq!(keys.lookup(alt2, true, false), Some("locator.set_2"));
+    assert_eq!(keys.lookup(alt2, entering, false), Some("locator.set_2"));
 }
 
 /// The reserve-number-row preference: off by default, kept in the file.
@@ -618,4 +625,754 @@ fn keyboard_slots_play_their_sequence_or_enter_a_reference() {
     assert_eq!(m.press_slot(1), Ok(()));
     assert_eq!(inputs(&f).last(), Some(&StepInputRow::Reference { seq: 1 }));
     assert_eq!(m.selected_seq(), Some(3), "entered, not played");
+}
+
+// In a pattern (step sequencer plan Task 12), over the real core.
+
+mod in_a_pattern {
+    use super::*;
+    use vizdaw_app::DocSession;
+    use vizdaw_app::editor::{DetailSlot, EditorTarget};
+    use vizdaw_app::step_editor::frame;
+    use vizdaw_ffi::Session;
+    use vizdaw_ffi::co_producer_fixture::{int as ffi_int, text as ffi_text};
+    use vizdaw_ffi::events::EventKindRow;
+    use vizdaw_ffi::pattern::StepCell;
+    use vizdaw_ffi::tracks::TrackKindRow;
+
+    const BAR: i64 = 61_440;
+    const SIXTEENTH: i64 = 3_840;
+    const KICK: u8 = 36;
+    const SNARE: u8 = 38;
+
+    struct Beat {
+        s: Arc<Session>,
+        seq: u64,
+        track: u64,
+        region: u64,
+        m: DocumentModel,
+    }
+
+    fn int(name: &str, v: u64) -> (String, ArgValue) {
+        (name.into(), ArgValue::Int(v as i64))
+    }
+
+    /// Kick, Snare and Closed Hi-Hat in sixteenths over `bars` bars from
+    /// bar 1, all off, and step entry on their track.
+    fn beat(bars: i64) -> Beat {
+        vizdaw_ffi::host::force_offline();
+        let s = Session::new_demo_audio().unwrap();
+        let seq = s.snapshot().unwrap().sequences[0].id;
+        let ids = || -> Vec<u64> { s.lanes(seq).unwrap().iter().map(|l| l.id).collect() };
+        let before = ids();
+        s.new_track(seq, TrackKindRow::Instrument, None).unwrap();
+        let track = ids().into_iter().find(|l| !before.contains(l)).unwrap();
+        let args = vec![
+            ffi_int("track", track),
+            ffi_int("tick", 0),
+            ffi_int("length", (bars * BAR) as u64),
+            ffi_text("name", "Beat"),
+        ];
+        s.run_translated("pattern.create".into(), args).unwrap();
+        let region = s.regions(seq, Some(track)).unwrap()[0].event;
+        let m = DocumentModel::new(s.clone() as Arc<dyn DocSession>).unwrap();
+        let mut b = Beat {
+            s,
+            seq,
+            track,
+            region,
+            m,
+        };
+        b.enter();
+        b
+    }
+
+    /// Gives every pattern in `v` the phase `phase`; how many there were.
+    fn set_phase(v: &mut serde_json::Value, phase: i64) -> usize {
+        match v {
+            serde_json::Value::Object(o) => {
+                let here = o.contains_key("swing") && o.contains_key("phase");
+                if here {
+                    o.insert("phase".into(), phase.into());
+                }
+                let inside: usize = o.values_mut().map(|v| set_phase(v, phase)).sum();
+                inside + usize::from(here)
+            }
+            serde_json::Value::Array(a) => a.iter_mut().map(|v| set_phase(v, phase)).sum(),
+            _ => 0,
+        }
+    }
+
+    impl Beat {
+        /// The pattern open in the pane, and step entry on its track from
+        /// bar 1.
+        fn enter(&mut self) {
+            let (seq, lane, region) = (self.seq, self.track, self.region);
+            self.m.select(Some(seq));
+            self.m.select_track(lane, false);
+            self.m
+                .open_detail(EditorTarget::Region { seq, lane, region }, None);
+            self.m.move_to(0).unwrap();
+            go("step.entry", &mut self.m).unwrap();
+            assert_eq!(self.m.step_entry().target(), Some(LaneRef { seq, lane }));
+        }
+        fn set_steps(&mut self, row: usize, steps: u64) {
+            let args = [
+                int("region", self.region),
+                int("row", self.row(row)),
+                int("steps", steps),
+            ];
+            run("pattern.set_row", &args, &mut self.m).unwrap();
+        }
+        fn cell(&self, row: usize, step: usize) -> StepCell {
+            self.s.pattern(self.region).unwrap().unwrap().rows[row].steps[step]
+        }
+        /// Every step that is on: row, step, velocity.
+        fn on(&self) -> Vec<(usize, usize, u16)> {
+            let p = self.s.pattern(self.region).unwrap().unwrap();
+            let rows = p.rows.iter().enumerate();
+            rows.flat_map(|(r, row)| {
+                let steps = row.steps.iter().enumerate();
+                steps.map(move |(i, c)| (r, i, c.velocity))
+            })
+            .filter(|(_, _, v)| *v > 0)
+            .collect()
+        }
+        fn row(&self, i: usize) -> u64 {
+            self.s.pattern(self.region).unwrap().unwrap().rows[i].id
+        }
+        fn set(&mut self, row: usize, steps: &str) {
+            let args = [
+                int("region", self.region),
+                int("row", self.row(row)),
+                ("steps".to_owned(), ArgValue::Text(steps.into())),
+            ];
+            run("pattern.set_steps", &args, &mut self.m).unwrap();
+        }
+        fn play(&mut self, pitch: u8, velocity: u16, on: bool) {
+            self.m.receive_step_notes(&[NoteInRow {
+                pitch,
+                velocity,
+                channel: 9,
+                on,
+            }]);
+        }
+        fn hit(&mut self, pitch: u8, velocity: u16) {
+            self.play(pitch, velocity, true);
+            self.play(pitch, 0, false);
+        }
+        fn at(&self) -> i64 {
+            self.s.transport().unwrap().tick
+        }
+        fn json(&self) -> String {
+            self.s.debug_document_json()
+        }
+        /// The notes on the track outside its pattern.
+        fn notes(&self) -> Vec<(i64, i64)> {
+            let events = self.s.lane_events(self.seq, self.track).unwrap().events;
+            let notes = events.iter().filter(|e| e.kind == EventKindRow::Note);
+            notes.map(|e| (e.tick, e.duration)).collect()
+        }
+    }
+
+    #[test]
+    fn a_pad_puts_a_hit_in_its_row() {
+        let mut b = beat(2);
+        b.m.move_to(2 * SIXTEENTH + 100).unwrap();
+        b.play(SNARE, 90 << 9, true);
+        assert_eq!(b.on(), [], "it counts when it is let go");
+        b.play(SNARE, 0, false);
+        assert_eq!(b.on(), [(1, 2, 90 << 9)]);
+        assert_eq!(b.at(), 3 * SIXTEENTH + 100);
+        assert_eq!(b.notes(), []);
+        // Finer than MIDI 1 velocity.
+        b.hit(KICK, 0x1234);
+        assert_eq!(b.cell(0, 3).velocity, 0x1234);
+        assert_eq!(b.cell(0, 3).repeats, 1);
+    }
+
+    #[test]
+    fn the_cursor_moves_by_the_selected_rows_step() {
+        let mut b = beat(2);
+        let args = [
+            int("region", b.region),
+            int("row", b.row(2)),
+            ("size".to_owned(), ArgValue::Text("1/8".into())),
+        ];
+        run("pattern.set_row", &args, &mut b.m).unwrap();
+        b.hit(SNARE, 90 << 9);
+        assert_eq!(b.at(), SIXTEENTH, "the first row is selected");
+        run("pattern.select", &[int("row", b.row(2))], &mut b.m).unwrap();
+        b.hit(SNARE, 90 << 9);
+        assert_eq!(b.at(), 3 * SIXTEENTH);
+        // The step of its own row that is under the cursor.
+        b.hit(42, 90 << 9);
+        assert_eq!(b.cell(2, 1).velocity, 90 << 9);
+        // The chosen note value has no say.
+        go("step.whole", &mut b.m).unwrap();
+        b.hit(SNARE, 90 << 9);
+        assert_eq!(b.at(), 7 * SIXTEENTH);
+    }
+
+    #[test]
+    fn a_row_that_starts_over_gets_the_hit_in_the_step_heard() {
+        let mut b = beat(2);
+        b.m.move_to(BAR + SIXTEENTH).unwrap();
+        b.hit(KICK, 90 << 9);
+        assert_eq!(b.on(), [(0, 1, 90 << 9)]);
+        let bar = frame(&b.m, DetailSlot::Pane).unwrap().view.bar;
+        assert_eq!(bar, 1, "the editor shows where the hit went");
+    }
+
+    #[test]
+    fn pads_together_land_together() {
+        let mut b = beat(1);
+        let before = b.json();
+        b.play(KICK, 100 << 9, true);
+        b.play(SNARE, 90 << 9, true);
+        b.play(KICK, 0, false);
+        assert_eq!(b.at(), 0);
+        b.play(SNARE, 0, false);
+        assert_eq!(b.on(), [(0, 0, 100 << 9), (1, 0, 90 << 9)]);
+        assert_eq!(b.at(), SIXTEENTH, "once");
+        let label = b.m.snapshot().undo_label.clone();
+        assert_eq!(label.as_deref(), Some("Step Entry"));
+        b.m.undo();
+        assert_eq!(b.json(), before, "one undo step");
+    }
+
+    #[test]
+    fn a_typed_chord_lands_too() {
+        let mut b = beat(1);
+        run("step.notes", &pitches("C2 D2"), &mut b.m).unwrap();
+        assert_eq!(b.on(), [(0, 0, TYPED_VELOCITY), (1, 0, TYPED_VELOCITY)]);
+        assert_eq!(b.at(), SIXTEENTH);
+        let e = run("step.notes", &pitches("C2 D#2"), &mut b.m).unwrap_err();
+        assert_eq!(e.message, "No row plays D#2. Add one first.");
+        assert_eq!(e.code, ErrorCode::Failed);
+    }
+
+    #[test]
+    fn a_note_without_a_row_is_refused() {
+        let mut b = beat(1);
+        let before = b.json();
+        b.hit(39, 90 << 9);
+        let why = "No row plays D#2. Add one first.";
+        assert_eq!(b.m.status(), Some(why));
+        assert_eq!((b.json(), b.at()), (before.clone(), 0));
+        // None of a chord lands without all of it.
+        b.play(KICK, 90 << 9, true);
+        b.play(39, 90 << 9, true);
+        b.play(39, 0, false);
+        b.play(KICK, 0, false);
+        assert_eq!(b.m.status(), Some(why));
+        assert_eq!((b.json(), b.at()), (before, 0));
+        // The next pad is a step of its own, and the refusal is old.
+        b.hit(KICK, 90 << 9);
+        assert_eq!(b.on(), [(0, 0, 90 << 9)]);
+        assert_eq!(b.m.status(), None);
+    }
+
+    #[test]
+    fn a_step_that_is_on_keeps_its_repeats() {
+        let mut b = beat(1);
+        b.set(0, "50x3 . . . . . . . . . . . . . . .");
+        b.hit(KICK, 90 << 9);
+        let want = StepCell {
+            velocity: 90 << 9,
+            repeats: 3,
+        };
+        assert_eq!(b.cell(0, 0), want);
+    }
+
+    #[test]
+    fn rest_moves_on() {
+        let mut b = beat(1);
+        let before = b.json();
+        go("step.rest", &mut b.m).unwrap();
+        assert_eq!((b.at(), b.json()), (SIXTEENTH, before));
+        go("step.delete_last", &mut b.m).unwrap();
+        assert_eq!(b.at(), 0);
+    }
+
+    #[test]
+    fn a_pattern_has_no_ties() {
+        let mut b = beat(1);
+        b.hit(KICK, 90 << 9);
+        let before = b.json();
+        let e = go("step.tie", &mut b.m).unwrap_err();
+        assert_eq!(e.message, "A pattern has no ties. Use Hit Length instead.");
+        assert_eq!(b.m.status(), Some(e.message.as_str()));
+        assert_eq!((b.at(), b.json()), (SIXTEENTH, before));
+    }
+
+    #[test]
+    fn delete_last_step_takes_back_the_hit() {
+        let mut b = beat(1);
+        b.set(0, "50x3 . . . . . . . . . . . . . . .");
+        let before = b.json();
+        b.hit(KICK, 90 << 9);
+        let one = b.json();
+        b.hit(SNARE, 90 << 9);
+        go("step.delete_last", &mut b.m).unwrap();
+        assert_eq!((b.on(), b.at()), (vec![(0, 0, 90 << 9)], SIXTEENTH));
+        go("step.delete_last", &mut b.m).unwrap();
+        let old = StepCell {
+            velocity: 50 << 9,
+            repeats: 3,
+        };
+        assert_eq!((b.cell(0, 0), b.at()), (old, 0));
+        let label = b.m.snapshot().undo_label.clone();
+        assert_eq!(label.as_deref(), Some("Delete Last Step"));
+        assert_eq!(b.on().len(), 1);
+        go("step.delete_last", &mut b.m).unwrap();
+        assert_eq!(b.at(), 0, "nothing more to take back");
+        // Four undo steps.
+        b.m.undo();
+        b.m.undo();
+        b.m.undo();
+        assert_eq!(b.json(), one);
+        b.m.undo();
+        assert_eq!(b.json(), before);
+    }
+
+    /// What was changed since is not taken back; the cursor still is.
+    #[test]
+    fn delete_last_step_leaves_a_step_changed_since() {
+        let mut b = beat(1);
+        b.hit(KICK, 90 << 9);
+        b.set(0, "20 . . . . . . . . . . . . . . .");
+        let before = b.json();
+        go("step.delete_last", &mut b.m).unwrap();
+        assert_eq!((b.json(), b.at()), (before, 0));
+    }
+
+    /// Entry before, in and after the pattern is one history.
+    #[test]
+    fn at_the_regions_end_entry_goes_on_as_notes() {
+        let mut b = beat(1);
+        b.m.move_to(BAR - SIXTEENTH).unwrap();
+        go("step.eighth", &mut b.m).unwrap();
+        b.hit(KICK, 90 << 9);
+        assert_eq!(b.at(), BAR);
+        assert_eq!(b.notes(), []);
+        b.hit(39, 80 << 9);
+        assert_eq!(b.notes(), [(BAR, 2 * SIXTEENTH)], "any note, at its value");
+        assert_eq!(b.at(), BAR + 2 * SIXTEENTH);
+        go("step.delete_last", &mut b.m).unwrap();
+        assert_eq!((b.notes(), b.at()), (vec![], BAR));
+        go("step.delete_last", &mut b.m).unwrap();
+        assert_eq!((b.on(), b.at()), (vec![], BAR - SIXTEENTH));
+    }
+
+    #[test]
+    fn outside_a_pattern_nothing_changed() {
+        let mut b = beat(1);
+        b.m.move_to(2 * BAR).unwrap();
+        b.hit(39, 90 << 9);
+        go("step.tie", &mut b.m).unwrap();
+        assert_eq!(b.notes(), [(2 * BAR, 8 * SIXTEENTH)]);
+        assert_eq!(b.at(), 2 * BAR + 8 * SIXTEENTH);
+        assert_eq!(b.on(), []);
+    }
+
+    /// A step past the 256 the core remembers.
+    #[test]
+    fn a_long_entry_is_taken_back_in_order() {
+        let mut b = beat(1);
+        for _ in 0..260 {
+            b.m.move_to(0).unwrap();
+            go("step.rest", &mut b.m).unwrap();
+        }
+        b.hit(KICK, 90 << 9);
+        assert_eq!(b.m.step_entry().state().unwrap().history.len(), 256);
+        go("step.delete_last", &mut b.m).unwrap();
+        assert_eq!((b.on(), b.at()), (vec![], SIXTEENTH));
+        go("step.delete_last", &mut b.m).unwrap();
+        assert_eq!(b.at(), 0);
+    }
+
+    #[test]
+    fn a_drag_in_the_way_refuses_the_hit() {
+        let mut b = beat(1);
+        assert!(b.m.begin_gesture("Move", vec![(b.seq, b.track)]));
+        b.hit(KICK, 90 << 9);
+        // As for a note anywhere else.
+        assert_eq!(b.m.status(), Some("Finish the open edit first."));
+        assert!(b.m.cancel_gesture());
+        assert_eq!((b.on(), b.at()), (vec![], 0));
+    }
+
+    // Fix round 1
+
+    use vizdaw_app::editor::DetailEditorKind;
+    use vizdaw_ffi::edit::{EditCommand, EventEdit, RegionEdit};
+    use vizdaw_ffi::events::EventRow;
+
+    impl Beat {
+        fn edit(&mut self, edit: RegionEdit) {
+            let done = self.m.edit(EditCommand::Region { edit });
+            assert!(done, "{:?}", self.m.status());
+        }
+        /// An ordinary region without notes over bar `bar` (from 0).
+        fn melody(&mut self, bar: i64) -> u64 {
+            let before = self.regions();
+            self.edit(RegionEdit::Insert {
+                seq: self.seq,
+                lane: self.track,
+                tick: bar * BAR,
+                length: BAR,
+                name: Some("Melody".into()),
+                events: vec![],
+            });
+            let new = self.regions().into_iter().find(|r| !before.contains(r));
+            new.unwrap().0
+        }
+        /// The track's regions: id, start, length, loop count.
+        fn regions(&self) -> Vec<(u64, i64, u64, u32)> {
+            let all = self.s.regions(self.seq, Some(self.track)).unwrap();
+            all.iter()
+                .map(|r| (r.event, r.tick, r.length, r.loop_count))
+                .collect()
+        }
+        fn hide_pane(&mut self) {
+            self.m
+                .update_layout(|l| l.views.current_mut().bottom.shown = false);
+        }
+        fn another_track(&self) -> u64 {
+            let ids = || -> Vec<u64> {
+                let lanes = self.s.lanes(self.seq).unwrap();
+                lanes.iter().map(|l| l.id).collect()
+            };
+            let before = ids();
+            self.s
+                .new_track(self.seq, TrackKindRow::Instrument, None)
+                .unwrap();
+            ids().into_iter().find(|l| !before.contains(l)).unwrap()
+        }
+    }
+
+    /// Over the pattern lies an ordinary region: what the Step Editor shows
+    /// gets the hits, else the region gets the notes, as from the Pencil.
+    #[test]
+    fn an_open_step_editor_decides_between_a_pattern_and_a_region_over_it() {
+        let mut b = beat(2);
+        b.melody(1);
+        b.m.move_to(BAR).unwrap();
+        b.hit(KICK, 90 << 9);
+        assert_eq!(b.on(), [(0, 0, 90 << 9)], "the pane shows the pattern");
+        assert_eq!(b.notes(), []);
+        b.hide_pane();
+        b.hit(KICK, 90 << 9);
+        let at = BAR + SIXTEENTH;
+        assert_eq!(b.notes(), [(at, 4 * SIXTEENTH)], "nothing shows it");
+        assert_eq!(b.on().len(), 1);
+        b.hit(60, 90 << 9);
+        assert_eq!(b.m.status(), None, "any note");
+        assert_eq!(b.notes().len(), 2);
+    }
+
+    #[test]
+    fn a_step_editor_window_counts_and_one_on_something_else_does_not() {
+        let mut b = beat(2);
+        let melody = b.melody(1);
+        let w = b.m.tear_off(DetailEditorKind::StepEditor).unwrap();
+        // The pane goes to the ordinary region, the window stays.
+        let target = EditorTarget::Region {
+            seq: b.seq,
+            lane: b.track,
+            region: melody,
+        };
+        b.m.open_detail(target, Some(DetailEditorKind::PianoRoll));
+        b.m.move_to(BAR).unwrap();
+        b.hit(KICK, 90 << 9);
+        assert_eq!((b.on().len(), b.notes().len()), (1, 0));
+        b.m.close_window(w);
+        b.hit(KICK, 90 << 9);
+        assert_eq!((b.on().len(), b.notes().len()), (1, 1));
+    }
+
+    /// A rest and a tie go the way a note would.
+    #[test]
+    fn a_rest_over_the_region_is_an_ordinary_one() {
+        let mut b = beat(2);
+        b.melody(1);
+        b.hide_pane();
+        b.m.move_to(BAR).unwrap();
+        go("step.rest", &mut b.m).unwrap();
+        assert_eq!(b.at(), BAR + 4 * SIXTEENTH);
+    }
+
+    #[test]
+    fn with_only_a_pattern_there_it_gets_the_hit_shown_or_not() {
+        let mut b = beat(2);
+        b.melody(1);
+        b.hide_pane();
+        b.hit(KICK, 90 << 9);
+        assert_eq!((b.on(), b.notes()), (vec![(0, 0, 90 << 9)], vec![]));
+    }
+
+    /// A loop until the next region goes on as it did: the notes' region
+    /// starts with it, as a recording's does.
+    #[test]
+    fn notes_over_a_loops_later_passes_do_not_end_it() {
+        let mut b = beat(1);
+        let region = b.region;
+        b.set(0, "100 . . . . . . . . . . . . . . .");
+        // Another track's region at bar 8 gives the loop bars to fill.
+        let other = b.another_track();
+        b.edit(RegionEdit::Insert {
+            seq: b.seq,
+            lane: other,
+            tick: 7 * BAR,
+            length: BAR,
+            name: None,
+            events: vec![],
+        });
+        b.edit(RegionEdit::SetLoop {
+            regions: vec![region],
+            loops: 0,
+        });
+        let passes = b.s.loop_ghosts(b.seq, b.track, region).unwrap();
+        assert!(passes.len() > 4, "{passes:?}");
+        b.m.move_to(2 * BAR).unwrap();
+        b.hit(SNARE, 90 << 9);
+        assert_eq!(b.notes(), [(2 * BAR, 4 * SIXTEENTH)]);
+        assert_eq!(b.s.loop_ghosts(b.seq, b.track, region).unwrap(), passes);
+        let new = b.regions().into_iter().find(|r| r.0 != region).unwrap();
+        assert_eq!((new.1, new.2), (0, 3 * BAR as u64));
+        // A bar further: the same region, grown.
+        b.m.move_to(4 * BAR).unwrap();
+        b.hit(SNARE, 90 << 9);
+        assert_eq!(b.s.loop_ghosts(b.seq, b.track, region).unwrap(), passes);
+        assert_eq!(b.regions().len(), 2);
+        // One undo step each, and Delete Last Step finds its note.
+        go("step.delete_last", &mut b.m).unwrap();
+        assert_eq!((b.notes().len(), b.at()), (1, 4 * BAR));
+        b.m.undo();
+        b.m.undo();
+        assert_eq!(b.notes().len(), 1);
+        b.m.undo();
+        assert_eq!((b.notes().len(), b.regions().len()), (0, 1));
+    }
+
+    #[test]
+    fn delete_last_step_says_when_the_pattern_is_on_another_track() {
+        let mut b = beat(2);
+        b.hit(KICK, 90 << 9);
+        b.hit(KICK, 90 << 9);
+        let (seq, lane) = (b.seq, b.another_track());
+        b.edit(RegionEdit::Move {
+            regions: vec![b.region],
+            delta: 0,
+            to_lane: Some(LaneRef { seq, lane }),
+        });
+        let before = b.json();
+        b.m.move_to(8 * BAR).unwrap();
+        let why = "The pattern is on another track now, so its hit was not deleted.";
+        for _ in 0..2 {
+            let e = go("step.delete_last", &mut b.m).unwrap_err();
+            assert_eq!(e.message, why);
+            assert_eq!(b.m.status(), Some(why));
+            assert_eq!((b.json(), b.at()), (before.clone(), 8 * BAR));
+        }
+        go("step.delete_last", &mut b.m).unwrap();
+        assert_eq!(b.at(), 8 * BAR, "nothing more to take back");
+        assert!(b.m.step_entry_on());
+    }
+
+    #[test]
+    fn delete_last_step_says_when_the_pattern_is_gone() {
+        let mut b = beat(2);
+        b.hit(KICK, 90 << 9);
+        let edit = EventEdit::Delete {
+            events: vec![b.region],
+        };
+        assert!(b.m.edit(EditCommand::Event { edit }));
+        let at = b.at();
+        let e = go("step.delete_last", &mut b.m).unwrap_err();
+        assert_eq!(e.message, "The pattern is gone, so nothing was deleted.");
+        assert_eq!(b.at(), at);
+    }
+
+    /// The pattern begins inside Kick's first step, whose hit came before.
+    #[test]
+    fn a_hit_that_would_not_be_heard_is_refused() {
+        let mut b = beat(2);
+        let region = b.region;
+        b.edit(RegionEdit::Trim {
+            region,
+            start: 1_000,
+            length: 2 * BAR - 1_000,
+        });
+        b.m.move_to(1_000).unwrap();
+        let before = b.json();
+        b.hit(KICK, 90 << 9);
+        let why = "Kick's step here starts outside the pattern's region, \
+                   so it would not be heard. Move the playhead first.";
+        assert_eq!(b.m.status(), Some(why));
+        assert_eq!((b.json(), b.at()), (before, 1_000));
+        // The next step is heard, and so is one whose later repeats are.
+        go("step.rest", &mut b.m).unwrap();
+        b.hit(KICK, 90 << 9);
+        assert_eq!(b.on(), [(0, 1, 90 << 9)]);
+        b.set(1, "50x8 . . . . . . . . . . . . . . .");
+        b.m.move_to(1_000).unwrap();
+        b.hit(SNARE, 90 << 9);
+        assert_eq!(b.cell(1, 0).velocity, 90 << 9);
+    }
+
+    /// Swing moves an off-beat hit later: over the region's start, or past
+    /// its end.
+    #[test]
+    fn swing_counts_for_what_is_heard() {
+        let mut b = beat(2);
+        let args = [int("region", b.region), int("swing", 75)];
+        run("pattern.set_swing", &args, &mut b.m).unwrap();
+        let region = b.region;
+        // Step 2 is due at 3,840 and sounds at 5,760.
+        b.edit(RegionEdit::Trim {
+            region,
+            start: 4_800,
+            length: BAR + 400,
+        });
+        b.m.move_to(4_800).unwrap();
+        b.hit(KICK, 90 << 9);
+        assert_eq!(b.on(), [(0, 1, 90 << 9)]);
+        // The next round's step 2 is due before the end and sounds after.
+        b.edit(RegionEdit::Trim {
+            region,
+            start: 0,
+            length: BAR + 4_800,
+        });
+        b.m.move_to(BAR + 4_000).unwrap();
+        b.hit(SNARE, 90 << 9);
+        let said = b.m.status().unwrap_or_default();
+        assert!(said.contains("would not be heard"), "{said:?}");
+        assert_eq!(b.on().len(), 1);
+    }
+
+    /// A song file made by hand can start a pattern any number of ticks
+    /// into its rows. Six sixteenths come round in 23,040 ticks, so each
+    /// of these is as good as what is left of it.
+    #[test]
+    fn a_pattern_from_a_damaged_file_takes_hits() {
+        for phase in [i64::MAX, i64::MIN] {
+            let mut b = beat(2);
+            b.set_steps(0, 6);
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("Odd.vizdaw");
+            let path_text = path.to_string_lossy().into_owned();
+            b.s.save_as(path_text.clone()).unwrap();
+            let Beat {
+                seq, track, region, ..
+            } = b;
+            // Closed, as the file is open only once.
+            drop(b);
+            let file = path.join("project.json");
+            let text = std::fs::read_to_string(&file).unwrap();
+            let mut song: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(set_phase(&mut song, phase), 1);
+            std::fs::write(&file, song.to_string()).unwrap();
+
+            let s = Session::open(path_text).unwrap();
+            let m = DocumentModel::new(s.clone() as Arc<dyn DocSession>).unwrap();
+            let mut b = Beat {
+                s,
+                seq,
+                track,
+                region,
+                m,
+            };
+            b.enter();
+            let into = phase.rem_euclid(6 * SIXTEENTH);
+            let step = (into / SIXTEENTH) as usize;
+            let shown = frame(&b.m, DetailSlot::Pane).unwrap();
+            let cells: Vec<_> = shown.cells.iter().filter(|c| c.row == b.row(0)).collect();
+            assert_eq!(cells[0].step as usize, step);
+            assert_eq!(cells[1].start, SIXTEENTH - into % SIXTEENTH);
+            // The step under the region's start began before it.
+            b.hit(KICK, 90 << 9);
+            let said = b.m.status().unwrap_or_default();
+            assert!(said.contains("would not be heard"), "{said:?}");
+            b.m.move_to(cells[1].start).unwrap();
+            b.hit(KICK, 90 << 9);
+            assert_eq!(b.on(), [(0, (step + 1) % 6, 90 << 9)], "{phase}");
+        }
+    }
+
+    /// Tie is for the note that ends where the playhead is, also when a
+    /// pattern starts there. The note's region cannot grow into the
+    /// pattern's place, so the note is heard, and shown, up to there.
+    #[test]
+    fn tie_lengthens_a_note_that_ends_where_the_pattern_starts() {
+        let mut b = beat(1);
+        let region = b.region;
+        b.edit(RegionEdit::Move {
+            regions: vec![region],
+            delta: BAR,
+            to_lane: None,
+        });
+        let quarter = 4 * SIXTEENTH;
+        b.m.move_to(BAR - quarter).unwrap();
+        b.hit(60, 90 << 9);
+        go("step.tie", &mut b.m).unwrap();
+        assert_eq!(b.notes(), [(BAR - quarter, quarter)]);
+        assert_eq!(b.at(), BAR + quarter);
+        go("step.tie", &mut b.m).unwrap();
+        assert_eq!(b.notes(), [(BAR - quarter, quarter)]);
+        assert_eq!(b.at(), BAR + 2 * quarter, "and again");
+        // A hit has no tie, nor has a note that ends elsewhere.
+        b.hit(KICK, 90 << 9);
+        let why = "A pattern has no ties. Use Hit Length instead.";
+        assert_eq!(go("step.tie", &mut b.m).unwrap_err().message, why);
+        go("step.delete_last", &mut b.m).unwrap();
+        b.m.move_to(BAR).unwrap();
+        assert_eq!(go("step.tie", &mut b.m).unwrap_err().message, why);
+    }
+
+    /// Two rows with one note, each on its own instrument.
+    #[test]
+    fn of_two_rows_with_the_note_the_selected_one_gets_the_hit() {
+        let mut b = beat(1);
+        let dest = b.s.destinations().unwrap()[0].id;
+        let note = |tick, dest| EventRow {
+            pitch: KICK,
+            velocity: 0x8000,
+            duration: SIXTEENTH,
+            dest,
+            ..EventRow::blank(0, tick, EventKindRow::Note)
+        };
+        b.edit(RegionEdit::Insert {
+            seq: b.seq,
+            lane: b.track,
+            tick: 4 * BAR,
+            length: BAR,
+            name: None,
+            events: vec![note(4 * BAR, None), note(4 * BAR + SIXTEENTH, Some(dest))],
+        });
+        b.region = b.regions().iter().find(|r| r.1 == 4 * BAR).unwrap().0;
+        let region = b.region;
+        run("pattern.from_notes", &[int("region", region)], &mut b.m).unwrap();
+        b.region = b.regions().iter().find(|r| r.1 == 4 * BAR).unwrap().0;
+        let target = EditorTarget::Region {
+            seq: b.seq,
+            lane: b.track,
+            region: b.region,
+        };
+        b.m.open_detail(target, None);
+        let rows = b.s.pattern(b.region).unwrap().unwrap().rows;
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!((rows[0].note, rows[1].note), (KICK, KICK));
+        for (row, step) in [(1, 8), (0, 9)] {
+            run("pattern.select", &[int("row", b.row(row))], &mut b.m).unwrap();
+            b.m.move_to(4 * BAR + step * SIXTEENTH).unwrap();
+            b.hit(KICK, 90 << 9);
+            let steps = b.s.pattern(b.region).unwrap().unwrap().rows[row]
+                .steps
+                .len();
+            assert_eq!(b.cell(row, step as usize % steps).velocity, 90 << 9);
+            assert_ne!(b.cell(1 - row, step as usize % steps).velocity, 90 << 9);
+        }
+    }
 }

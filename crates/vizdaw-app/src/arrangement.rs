@@ -8,6 +8,7 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use crate::editor::Snap;
+use crate::pattern_hits::LanePatterns;
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
 use vizdaw_ffi::events::{EventKindRow, EventRow, MeterEntryRow};
 use vizdaw_ffi::selection::TickRange;
@@ -127,6 +128,24 @@ impl MeterBars {
         Bar {
             number: first + k,
             start: e.tick + k * length,
+            length,
+            meter: e,
+        }
+    }
+
+    /// The meter's entries, in time order.
+    pub fn entries(&self) -> impl Iterator<Item = &MeterEntryRow> {
+        self.0.iter().map(|(e, _)| e)
+    }
+
+    /// The bar with `number`.
+    pub fn bar(&self, number: i64) -> Bar {
+        let mut entries = self.0.iter().rev();
+        let (e, first) = *entries.find(|(_, n)| *n <= number).unwrap_or(&self.0[0]);
+        let length = bar_length(&e);
+        Bar {
+            number,
+            start: e.tick + (number - first) * length,
             length,
             meter: e,
         }
@@ -555,6 +574,85 @@ pub fn sketch(b: &BlockRow, r: &Rect, events: &[EventRow], axis: &TimeAxis) -> V
         .collect()
 }
 
+/// Hits a point above which [`pattern_sketch`] draws coarser.
+const DENSE: f32 = 2.;
+
+/// The mini notes of a pattern's box, placed as [`sketch`] places notes:
+/// what `patterns` says region `b` plays within the ticks `[from, to)` of
+/// its first pass. Muted rows are left out, unless the region is muted: its
+/// box says so. A note is two points high, so near hits on one such line are
+/// one shape. A pattern of more than [`DENSE`] hits a point counts hits
+/// further apart as near, so a point across draws about two shapes at most.
+pub fn pattern_sketch(
+    b: &BlockRow,
+    r: &Rect,
+    patterns: &LanePatterns,
+    axis: &TimeAxis,
+    seen: (i64, i64),
+) -> Vec<Rect> {
+    const LINE: f32 = 2.;
+    let Some(p) = b.region.and_then(|id| patterns.region(id)) else {
+        return vec![];
+    };
+    // Heights and nearness are the whole pattern's, never of the hits in
+    // view: scrolling changes no shape, and a row's mute moves none.
+    let Some((lo, hi)) = patterns.pitches(p) else {
+        return vec![];
+    };
+    let range = f32::from(hi.saturating_sub(lo));
+    let tall = (r.height - 10.).max(0.);
+    let up = |pitch: u8| f32::from(pitch.saturating_sub(lo)) / range.max(1.) * tall;
+    let line = |pitch: u8| (up(pitch) / LINE) as u8;
+    // Where pitches share a line, a shape lies at the line's height.
+    let shared = range * LINE > tall;
+    let height = |pitch: u8| {
+        if shared {
+            f32::from(line(pitch)) * LINE
+        } else {
+            up(pitch)
+        }
+    };
+    let width = axis.width_of_ticks(p.end.saturating_sub(p.start)).max(1.);
+    let near = if patterns.hits(p).len() as f32 / width > DENSE {
+        (range.min(tall / LINE) + 1.) / 2.
+    } else {
+        0.
+    };
+    patterns
+        .spans_by(p, seen, axis, near.into(), line, |h| p.muted || !h.muted)
+        .iter()
+        .filter_map(|n| {
+            let y = r.max_y() - 5. - height(n.pitch);
+            Rect {
+                x: axis.x(n.start),
+                y: y - 1.,
+                width: axis.width_of_ticks(n.end - n.start).max(1.),
+                height: LINE,
+            }
+            .intersection(r)
+        })
+        .collect()
+}
+
+/// The width of [`pattern_mark`] and the gap after it.
+pub const PATTERN_MARK_WIDTH: f32 = 17.;
+
+/// The mark before a pattern's name in its box: two rows of steps, every
+/// other one on. A shape, so it reads in any colour.
+pub fn pattern_mark(r: &Rect) -> Vec<Rect> {
+    const STEP: f32 = 2.5;
+    const PITCH: f32 = 3.5;
+    [(0., 0.), (1., 1.), (2., 0.), (3., 1.)]
+        .into_iter()
+        .map(|(column, row)| Rect {
+            x: r.x + 4. + column * PITCH,
+            y: r.y + 7. + row * PITCH,
+            width: STEP,
+            height: STEP,
+        })
+        .collect()
+}
+
 // MARK: Grid
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -845,16 +943,16 @@ pub fn a11y_label_in(b: &BlockRow, lane_name: &str, bars: &MeterBars) -> String 
             format!("Block on {lane_name}, {bars}, {n} event{s}{muted}")
         }
         BlockKind::MidiRegion | BlockKind::AudioRegion => {
-            let kind = if b.kind == BlockKind::MidiRegion {
-                "MIDI"
-            } else {
-                "Audio"
+            let kind = match b.kind {
+                _ if b.pattern => "Pattern",
+                BlockKind::MidiRegion => "MIDI region",
+                _ => "Audio region",
             };
             let name = match b.name.as_deref().map(str::trim) {
                 Some(n) if !n.is_empty() => format!(" {n}"),
                 _ => String::new(),
             };
-            format!("{kind} region{name} on {lane_name}, {bars}{muted}")
+            format!("{kind}{name} on {lane_name}, {bars}{muted}")
         }
     }
 }

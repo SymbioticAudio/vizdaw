@@ -6,6 +6,7 @@
 use core_control::co_producer::MAX_PLAN;
 use core_control::params::{MAX_PATH, MAX_STRING};
 use core_control::request::{ExportWhat, MAX_ASKED, MAX_NOTE, MAX_REQUEST_NAME, TOKEN_LEN};
+use core_control::track_flags::{OFFERED, PARAMS};
 use serde_json::{Map, Value, json};
 
 /// The server's instructions (Ruling 12).
@@ -209,6 +210,17 @@ fn object_schema(properties: Map<String, Value>, required: Vec<Value>) -> Value 
     })
 }
 
+/// Whether a call without param `p` of `c` is refused: it is required, or
+/// it alone answers a dialog that else always opens, which no tool can.
+fn needed(c: &Value, p: &Value) -> bool {
+    let name = str_of(p, "name");
+    let answers =
+        |d: &Value| str_of(d, "when") == "always" && d.get("answered_by") == Some(&json!([name]));
+    let dialogs = c.get("dialogs").and_then(Value::as_array);
+    p.get("required").and_then(Value::as_bool) == Some(true)
+        || dialogs.is_some_and(|all| all.iter().any(answers))
+}
+
 /// The tool of one command of the list.
 fn command_tool(c: &Value) -> Value {
     let class = str_of(c, "class");
@@ -223,7 +235,7 @@ fn command_tool(c: &Value) -> Value {
             continue;
         };
         let name = str_of(p, "name").to_string();
-        if p.get("required").and_then(Value::as_bool) == Some(true) {
+        if needed(c, p) {
             required.push(json!(name));
         }
         properties.insert(name, schema);
@@ -243,9 +255,14 @@ fn command_tool(c: &Value) -> Value {
             json!({"destructiveHint": false, "openWorldHint": false}),
         ),
     };
+    // What only the command's own help says, such as what Undo leaves.
+    let help = match str_of(c, "id") {
+        "mixer.save_preset" => format!("\nA name is needed. {}", str_of(c, "help")),
+        _ => String::new(),
+    };
     json!({
         "name": tool_name(str_of(c, "id")),
-        "description": format!("{} ({})\n{line}", str_of(c, "title"), str_of(c, "menu")),
+        "description": format!("{} ({})\n{line}{help}", str_of(c, "title"), str_of(c, "menu")),
         "inputSchema": object_schema(properties, required),
         "annotations": annotations,
     })
@@ -312,7 +329,7 @@ fn show_tracks_tool() -> Value {
 fn show_mixer_tool() -> Value {
     json!({
         "name": SHOW_MIXER,
-        "description": "Show the mixer: every strip with its ID, volume, pan, mute and solo, where it goes, its EQ, inserts (with slot IDs) and sends, which strips Co-Producer added, and how loud the mix has been since the last Play (LUFS and true peak). Changes nothing.",
+        "description": "Show the mixer: every strip with its ID, volume, pan, mute and solo, where it goes, its EQ, inserts (with slot IDs) and sends, which strips Co-Producer added, what the loops of each looper are and do, and how loud the mix has been since the last Play (LUFS and true peak). Changes nothing.",
         "inputSchema": object_schema(Map::new(), Vec::new()),
         "annotations": {"readOnlyHint": true},
     })
@@ -347,6 +364,14 @@ fn time_report_tool() -> Value {
     )
 }
 
+/// What `change` and `apply_change` add about locked tracks.
+const LOCKS: &str = " It asks every time before a track is unlocked, and before an Undo or Redo changes a locked track, on Co-Producer's own tracks and for an always allowed app too. Any other change to what is on a locked track is refused.";
+
+/// `about` with [`LOCKS`], once the app offers locking tracks.
+fn told_of_locks(about: &str) -> String {
+    format!("{about}{}", if OFFERED { LOCKS } else { "" })
+}
+
 /// Co-Producer's own tools, with Ruling 12's descriptions.
 fn own_tools() -> Vec<Value> {
     let quiet = || json!({"destructiveHint": false, "openWorldHint": false});
@@ -376,14 +401,18 @@ fn own_tools() -> Vec<Value> {
         ),
         own_tool(
             CHANGE,
-            "Change or delete something that already exists, such as renaming or deleting a track, Undo, Redo, or Save, quantizing, transposing or changing the velocity of notes, and renaming or removing a marker, and mixer changes: routing a strip to a bus, adding or changing a send or insert, setting an EQ, the volume, pan, mute, solo or a plug-in parameter, loading a built-in effect's preset (mixer.load_preset, with a name from plugin_params), and removing a send, insert or bus. Make new buses first with mixer_new_bus and read their IDs with show_mixer; mixer changes on Co-Producer's own buses apply without asking. Fader groups and VCAs: make an empty one with mixer_new_group or mixer_new_vca, then add strips, move, mute, solo, rename, recolour, relink or delete it here; a group or VCA that holds any of the composer's strips asks first. creative writes: automation points with automation.write, the curve shape of points already written with automation.set_shape, and fewer points on the same curve with automation.thin. On Co-Producer's own tracks and buses these apply without asking. Needs an open request (begin_request). VizDAW first works out exactly what will change. If the composer must agree, VizDAW asks them itself when it can. Otherwise this returns the list and a token: show the composer the whole list, word for word, and call apply_change only after they say yes in this chat. Never call apply_change on your own judgement. VizDAW then asks the composer too, unless they always allow this app.",
+            &told_of_locks(
+                "Change or delete something that already exists, such as renaming or deleting a track, Undo, Redo, or Save, quantizing, transposing or changing the velocity of notes, and renaming or removing a marker, and mixer changes: routing a strip to a bus, adding or changing a send or insert, setting an EQ, the volume, pan, mute, solo or a plug-in parameter, loading a preset (mixer.load_preset, with a name from plugin_params; from \"yours\" for the composer's own), renaming or deleting one of the composer's own presets (mixer.rename_preset, which needs the preset and its new name, and mixer.delete_preset, which needs the preset; these always ask), and removing a send, insert or bus. Make new buses first with mixer_new_bus and read their IDs with show_mixer; mixer changes on Co-Producer's own buses apply without asking. Fader groups and VCAs: make an empty one with mixer_new_group or mixer_new_vca, then add strips, move, mute, solo, rename, recolour, relink or delete it here; a group or VCA that holds any of the composer's strips asks first. creative writes: automation points with automation.write, the curve shape of points already written with automation.set_shape, and fewer points on the same curve with automation.thin. On Co-Producer's own tracks and buses these apply without asking. Needs an open request (begin_request). VizDAW first works out exactly what will change. If the composer must agree, VizDAW asks them itself when it can. Otherwise this returns the list and a token: show the composer the whole list, word for word, and call apply_change only after they say yes in this chat. Never call apply_change on your own judgement. VizDAW then asks the composer too, unless they always allow this app; renaming or deleting one of their presets is always asked about, also then.",
+            ),
             &[("commands", plan_schema())],
             &["commands"],
             json!({"destructiveHint": true}),
         ),
         own_tool(
             APPLY_CHANGE,
-            "Apply a change the composer has agreed to in this chat, with the token and the same commands change returned. Fails if the song changed since, or the token was used. VizDAW then asks the composer too, unless they always allow this app.",
+            &told_of_locks(
+                "Apply a change the composer has agreed to in this chat, with the token and the same commands change returned. Fails if the song changed since, or the token was used. VizDAW then asks the composer too, unless they always allow this app; renaming or deleting one of their presets is always asked about, also then.",
+            ),
             &[
                 (
                     "token",
@@ -461,7 +490,7 @@ fn own_tools() -> Vec<Value> {
         time_report_tool(),
         own_tool(
             PLUGIN_PARAMS,
-            "List a loaded plug-in's parameters with their current values and ranges, for mixer.set_param; a built-in effect's values also as text (dB, Hz, value names), the ones it only reports (such as Gain Reduction), and its factory presets for mixer.load_preset. Slots are in show_mixer. Changes nothing.",
+            "List a loaded plug-in's parameters with their current values and ranges, for mixer.set_param; a built-in effect's values also as text (dB, Hz, value names), the ones it only reports (such as Gain Reduction), its factory presets, and the composer's own presets for any plug-in, both for mixer.load_preset. Slots are in show_mixer. Changes nothing.",
             &[(
                 "slot",
                 json!({"type": "integer", "minimum": 1, "maximum": core_control::registry::MAX_EXACT_ID, "description": "The slot's ID, from show_mixer."}),
@@ -507,7 +536,7 @@ fn own_tools() -> Vec<Value> {
         ),
         own_tool(
             READ_REGIONS,
-            "Read a sequence's audio and MIDI regions and references: the event ID, track, kind (audio, midi or reference), name, media, start tick, length (frames for audio, ticks for MIDI), gain, fades, mute, loop count (0: until the next region), how many events a MIDI region holds and, for a reference, what it plays. Give a lane to read one track. Changes nothing.",
+            "Read a sequence's audio and MIDI regions and references: the event ID, track, kind (audio, midi, pattern or reference), name, media, start tick, length (frames for audio, ticks for MIDI), gain, fades, mute, loop count (0: until the next region), how many events a MIDI region holds (for a pattern, the hits of one pass) and, for a reference, what it plays. Give a lane to read one track. Changes nothing.",
             &[
                 (
                     "seq",
@@ -860,7 +889,7 @@ pub fn arguments_to_params(
     }
     for p in specs {
         let name = str_of(p, "name");
-        if p.get("required").and_then(Value::as_bool) == Some(true) && !params.contains_key(name) {
+        if needed(spec, p) && !params.contains_key(name) {
             return Err(format!("missing `{name}`"));
         }
     }
@@ -1107,18 +1136,20 @@ fn item_part(v: Option<&Value>) -> String {
         .collect()
 }
 
-/// A preview's items as "- <thing>: <change>" lines: at most
+/// A preview's items as "- <thing>: <change>" lines (an item with an empty
+/// thing as "- <change>"): at most
 /// [`MAX_LISTED`], then "- and N more" (Ruling 8).
 pub fn item_lines(items: &[Value]) -> Vec<String> {
     let mut lines: Vec<String> = items
         .iter()
         .take(MAX_LISTED)
         .map(|i| {
-            format!(
-                "- {}: {}",
-                item_part(i.get("thing")),
-                item_part(i.get("change"))
-            )
+            let change = item_part(i.get("change"));
+            match item_part(i.get("thing")) {
+                // The change says all.
+                thing if thing.is_empty() => format!("- {change}"),
+                thing => format!("- {thing}: {change}"),
+            }
         })
         .collect();
     if items.len() > MAX_LISTED {
@@ -1232,7 +1263,8 @@ const ADDED: &str = " \u{2014} added by Co-Producer";
 
 /// Ruling 8: `show_tracks`' text and `structuredContent`, from
 /// `state.get document` and `state.get mixer`. Each list stops at
-/// [`MAX_SHOWN`] lines, then "- and N more".
+/// [`MAX_SHOWN`] lines, then "- and N more". A hidden or locked track says
+/// so once the app offers them.
 pub fn tracks_answer(document: &Value, mixer: &Value) -> (String, Value) {
     let title = shown(document.get("title"), "Untitled");
     let seq = document.get("selected_seq").cloned().unwrap_or(Value::Null);
@@ -1249,6 +1281,9 @@ pub fn tracks_answer(document: &Value, mixer: &Value) -> (String, Value) {
     for (i, l) in lanes.iter().enumerate().take(MAX_SHOWN) {
         let (name, kind) = (shown(l.get("name"), "?"), shown(l.get("kind"), "?"));
         let mark = if flag(l) { ADDED } else { "" };
+        let is = |name: &str| OFFERED && l.get(name).and_then(Value::as_bool) == Some(true);
+        let flags = PARAMS.iter().copied().filter(|name| is(name));
+        let said: String = flags.clone().map(|name| format!(", {name}")).collect();
         // The destination's name, or none (a track nothing plays).
         let destination = l
             .get("destination")
@@ -1259,14 +1294,18 @@ pub fn tracks_answer(document: &Value, mixer: &Value) -> (String, Value) {
             None => "no destination".into(),
         };
         text.push_str(&format!(
-            "\n- Track {}, {name}: {kind}, {plays}{mark}",
+            "\n- Track {}, {name}: {kind}, {plays}{said}{mark}",
             i + 1
         ));
-        tracks.push(json!({
+        let mut track = json!({
             "seq": seq, "lane": l.get("id").cloned().unwrap_or(Value::Null), "n": i + 1,
             "name": name, "kind": kind, "destination": destination,
             "co_producer": flag(l),
-        }));
+        });
+        if let Some(track) = track.as_object_mut() {
+            track.extend(flags.map(|name| (name.to_string(), json!(true))));
+        }
+        tracks.push(track);
     }
     if lanes.len() > MAX_SHOWN {
         text.push_str(&format!("\n- and {} more", lanes.len() - MAX_SHOWN));
@@ -1480,6 +1519,18 @@ pub fn params_answer(result: &Value) -> String {
             presets.join(", ")
         ));
     }
+    let yours: Vec<String> = result
+        .get("your_presets")
+        .and_then(Value::as_array)
+        .map(|p| p.iter().map(|v| shown(Some(v), "?")).collect())
+        .unwrap_or_default();
+    if !yours.is_empty() {
+        let shown = yours.get(..MAX_SHOWN).unwrap_or(&yours);
+        text.push_str(&format!(
+            "\nThe composer's own presets (mixer.load_preset with from \"yours\"): {}",
+            joined(shown, yours.len())
+        ));
+    }
     text
 }
 
@@ -1579,6 +1630,64 @@ fn loudness_text(l: &Value) -> Option<String> {
         out.push_str(&format!(", the last 3 seconds {s:.1} LUFS"));
     }
     Some(out)
+}
+
+/// A line for each loop of a looper, as the app tells of it.
+fn looper_lines(looper: &Value) -> String {
+    let slot = looper.get("slot").and_then(Value::as_u64).unwrap_or(0);
+    let strip = shown(looper.get("strip"), "?");
+    let used = if flag_of(looper, "active") {
+        ", last used"
+    } else {
+        ""
+    };
+    let loops = looper.get("loops").and_then(Value::as_array);
+    let mut text = String::new();
+    for l in loops.into_iter().flatten().take(2) {
+        let count = |key: &str| l.get(key).and_then(Value::as_u64).unwrap_or(0);
+        let state = shown(l.get("state"), "?");
+        text.push_str(&format!(
+            "\n- looper slot {slot} ({strip}){used}, Loop {}: {state}",
+            count("loop")
+        ));
+        let (layers, undone) = (count("layers"), count("undone_layers"));
+        if layers + undone > 0 {
+            let s = if layers == 1 { "" } else { "s" };
+            text.push_str(&format!(", {layers} layer{s}"));
+            if undone > 0 {
+                text.push_str(&format!(", {undone} undone"));
+            }
+            let beats = l.get("length").and_then(|x| x.get("recorded_beats"));
+            if let Some(beats) = beats.and_then(Value::as_u64) {
+                text.push_str(&format!(", {beats} beats"));
+            }
+            let db = l.get("level_db").and_then(Value::as_str);
+            text.push_str(&format!(", {}", level(db.and_then(|x| x.parse().ok()))));
+        }
+        // The channel's own output is not said.
+        let output = l.get("output");
+        match output.and_then(|o| o.get("to")).and_then(Value::as_str) {
+            Some("master") => text.push_str(", output Master"),
+            Some("bus") => {
+                let name = shown(output.and_then(|o| o.get("name")), "a bus");
+                text.push_str(&format!(", output {name}"));
+            }
+            _ => {}
+        }
+        for (key, words) in [
+            ("reverse", "reversed"),
+            ("half", "half speed"),
+            ("files_missing", "a file is missing"),
+        ] {
+            if flag_of(l, key) {
+                text.push_str(&format!(", {words}"));
+            }
+        }
+        if l.get("file_error").is_some_and(Value::is_string) {
+            text.push_str(", not saved yet");
+        }
+    }
+    text
 }
 
 /// Ruling 5: `show_mixer`'s text and `structuredContent`, from
@@ -1717,6 +1826,10 @@ pub fn mixer_answer(mixer: &Value) -> (String, Value) {
     }
     if strips.len() > MAX_SHOWN {
         text.push_str(&format!("\n- and {} more", strips.len() - MAX_SHOWN));
+    }
+    let loopers = mixer.get("loopers").and_then(Value::as_array);
+    for l in loopers.into_iter().flatten().take(MAX_SHOWN) {
+        text.push_str(&looper_lines(l));
     }
     let loudness = loudness_view(mixer.get("loudness"));
     if let Some(l) = loudness_text(&loudness) {
@@ -2001,7 +2114,7 @@ pub fn starter_answer(result: &Value) -> String {
 
 /// Ruling 7: `read_midi_notes`' text, from `co_producer.midi_notes`'
 /// result: a header, then the notes as `start:pitch:length:velocity`,
-/// [`NOTES_PER_LINE`] to a line.
+/// [`NOTES_PER_LINE`] to a line, then a line for each pattern.
 pub fn notes_answer(result: &Value) -> String {
     let notes: Vec<String> = rows(result, "notes")
         .iter()
@@ -2036,14 +2149,41 @@ pub fn notes_answer(result: &Value) -> String {
         .get("lane")
         .and_then(Value::as_u64)
         .map_or("?".to_string(), |l| l.to_string());
+    let patterns = rows(result, "patterns");
     let mut text = format!(
-        "Track {lane}, {}: {} notes (start:pitch:length:velocity, 15360 ticks per quarter note):",
+        "Track {lane}, {}: {} notes{} (start:pitch:length:velocity, 15360 ticks per quarter note):",
         shown(result.get("name"), "?"),
-        notes.len()
+        notes.len(),
+        match patterns.len() {
+            0 => String::new(),
+            1 => " and 1 pattern".into(),
+            n => format!(" and {n} patterns"),
+        }
     );
     for line in notes.chunks(NOTES_PER_LINE) {
         text.push('\n');
         text.push_str(&line.join(" "));
+    }
+    // A pattern holds no notes, but the track is not empty there.
+    if !patterns.is_empty() {
+        text.push_str("\nPatterns play hits of their own and hold no notes:");
+    }
+    for p in patterns.iter().take(MAX_SHOWN) {
+        let part = |key: &str| {
+            let v = p.get(key).and_then(Value::as_u64);
+            v.map_or("?".to_string(), |v| v.to_string())
+        };
+        text.push_str(&format!(
+            "\n- region {}, {}: start {}, length {}, {} hits in one pass",
+            part("region"),
+            shown(p.get("name"), "?"),
+            part("tick"),
+            part("length"),
+            part("hits")
+        ));
+    }
+    if patterns.len() > MAX_SHOWN {
+        text.push_str(&format!("\n- and {} more", patterns.len() - MAX_SHOWN));
     }
     // Controllers, one line per kind, number and channel, as tick:value
     // points that midi.write_controller takes back.
@@ -2522,6 +2662,8 @@ mod tests {
             "mixer.set_colour",
             "mixer.set_param",
             "mixer.load_preset",
+            "mixer.rename_preset",
+            "mixer.delete_preset",
             "modify.transpose_notes",
             "automation.write",
         ] {

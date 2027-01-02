@@ -7,6 +7,8 @@
 #![recursion_limit = "256"]
 
 mod common;
+#[path = "common/left.rs"]
+mod left;
 
 use core_engine::fixtures::Builder;
 use core_engine::offline::FakeInput;
@@ -14,6 +16,7 @@ use core_media::caf::{CafWriter, WriteMode};
 use core_model::command::{Command, LaneCmd};
 use core_model::format::BitDepth;
 use core_model::lane::{InputChannels, LaneInput, MonitorMode};
+use left::{Left, autosave_ten_times, autosaved, leave};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -173,6 +176,37 @@ fn declined_recordings_go_to_the_trash() {
     let s = Session::open(pkg.display().to_string()).unwrap();
     assert!(s.recovered_recordings().unwrap().is_empty());
     s.close().unwrap();
+}
+
+/// A take that the user never threw away is offered, wherever the song is
+/// and whatever the dates say, and no save takes it away.
+#[test]
+fn an_autosaved_take_is_offered_however_the_song_was_left() {
+    let _g = serial();
+    for left in Left::ALL {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, pkg, seq) = project(dir.path());
+        s.record(seq, spec()).unwrap();
+        let rel = s.record_state().unwrap().lanes[0].path.clone().unwrap();
+        wait_until("audio", || s.record_state().unwrap().frames >= 4800);
+        s.stop().unwrap();
+        autosaved(&s, &pkg, &rel);
+        let at = leave(s, &pkg, left);
+        let s = Session::open(at.display().to_string()).unwrap();
+        s.debug_set_trash_dir(Some(dir.path().join("Trash").display().to_string()));
+        assert_eq!(
+            s.recovered_recordings().unwrap(),
+            std::slice::from_ref(&rel),
+            "{left:?}"
+        );
+        autosave_ten_times(&s, &at, seq);
+        s.save().unwrap();
+        assert!(at.join(&rel).is_file(), "{left:?}");
+        s.close().unwrap();
+        assert!(at.join(&rel).is_file(), "{left:?}");
+        vizdaw_ffi::recovery::set_autosave_interval_ms(120_000);
+        reset_host();
+    }
 }
 
 // Task 10 carries (dispatch rulings).

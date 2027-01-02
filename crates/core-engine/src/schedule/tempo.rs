@@ -82,9 +82,14 @@ impl TempoTable {
 
     /// The tick at `frame`, rounded to the nearest tick. // RT
     pub fn frame_to_tick(&self, frame: u64) -> Tick {
+        Tick(self.tick_at(frame).round() as i64)
+    }
+
+    /// The tick at `frame`, not rounded. // RT
+    pub fn tick_at(&self, frame: u64) -> f64 {
         let f = frame as f64;
         let i = self.knots.partition_point(|k| k.frame <= f);
-        let t = match (
+        match (
             i.checked_sub(1).and_then(|j| self.knots.get(j)),
             self.knots.get(i),
         ) {
@@ -100,8 +105,7 @@ impl TempoTable {
             (Some(a), None) => a.tick as f64 + (f - a.frame) / self.tail_slope,
             (None, Some(b)) => b.tick as f64 - (b.frame - f) / self.head_slope,
             (None, None) => 0.0,
-        };
-        Tick(t.round() as i64)
+        }
     }
 
     /// The tempo at `frame` in beats per minute (the local slope of the
@@ -109,6 +113,20 @@ impl TempoTable {
     pub fn bpm_at(&self, frame: u64, sample_rate: f64) -> f64 {
         let f = frame as f64;
         let i = self.knots.partition_point(|k| k.frame <= f);
+        self.bpm_before(i, sample_rate)
+    }
+
+    /// As [`TempoTable::bpm_at`], but a tempo point counts from its own
+    /// frame, as [`TempoTable::tick_to_frame`] gives it, though it may be
+    /// up to half a frame later. // RT
+    pub fn bpm_from(&self, frame: u64, sample_rate: f64) -> f64 {
+        let f = frame as f64;
+        let i = self.knots.partition_point(|k| k.frame.round() <= f);
+        self.bpm_before(i, sample_rate)
+    }
+
+    /// The tempo on the way to knot `i`. // RT
+    fn bpm_before(&self, i: usize, sample_rate: f64) -> f64 {
         let slope = match (
             i.checked_sub(1).and_then(|j| self.knots.get(j)),
             self.knots.get(i),

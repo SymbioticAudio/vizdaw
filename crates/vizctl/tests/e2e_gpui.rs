@@ -4577,6 +4577,17 @@ fn open_with_insert(
     (window, id, song)
 }
 
+/// What gives another copy of the app the user's folders of the one under
+/// `home` (macOS and Linux, as [`support_in`]).
+fn second_copy_env(home: &std::path::Path) -> Vec<(&'static str, String)> {
+    let at = |p: PathBuf| p.to_str().unwrap().to_string();
+    vec![
+        ("HOME", at(home.to_path_buf())),
+        ("CFFIXED_USER_HOME", at(home.to_path_buf())),
+        ("XDG_DATA_HOME", at(home.join(".local/share"))),
+    ]
+}
+
 fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
     std::fs::create_dir_all(to).unwrap();
     for e in std::fs::read_dir(from).unwrap().flatten() {
@@ -4679,7 +4690,7 @@ fn double_click_slot(app: &mut App, w: &Value, slot: u64, name: &str) -> Value {
 
 /// README 11, 12 and 18 on the CLAP `timer` kind (a headless embedded
 /// editor, 300×200): a double-click on its slot opens "‹strip› — ‹plug-in›"
-/// with the editor under the 37-pt header; the header's Bypass toggles the
+/// with the editor under the 37-pt header, 240 high, the least there is; the header's Bypass toggles the
 /// slot; ⌘W closes the window and leaves the plug-in; saved with the
 /// window open, closed and reopened, the window is back; removing the slot
 /// closes it.
@@ -4695,7 +4706,7 @@ fn gpui_plugin_window_opens_bypasses_and_reopens_with_the_project() {
 
     // 11: the double-click opens the window, the editor under the header.
     let mixer = double_click_slot(&mut app, &w, slot, "Test Timer");
-    let row = wait_for_plugin_window(&mut app, title, Some((300.0, 237.0)));
+    let row = wait_for_plugin_window(&mut app, title, Some((300.0, 240.0)));
     assert_eq!(
         row["doc"],
         app.call("state.get", json!({"target": "windows"}))["windows"]
@@ -4742,13 +4753,13 @@ fn gpui_plugin_window_opens_bypasses_and_reopens_with_the_project() {
 
     // 18: saved with the window open, closed and reopened: it is back.
     double_click_slot(&mut app, &w, slot, "Test Timer");
-    wait_for_plugin_window(&mut app, title, Some((300.0, 237.0)));
+    wait_for_plugin_window(&mut app, title, Some((300.0, 240.0)));
     app.call("command.run", json!({"id": "file.save", "window": w}));
     app.call("command.run", json!({"id": "file.close", "window": w}));
     wait_for_no_plugin_window(&mut app);
     let opened = app.call("app.open", json!({"path": song}));
     let w = opened["window"].clone();
-    let row = wait_for_plugin_window(&mut app, title, Some((300.0, 237.0)));
+    let row = wait_for_plugin_window(&mut app, title, Some((300.0, 240.0)));
 
     // Removing the slot closes its window.
     let mixer = {
@@ -4793,13 +4804,12 @@ fn gpui_plugin_window_without_an_editor_lists_parameters() {
     let (mut app, demo) = start_demo(home.path());
     let (w, slot, _) = open_with_insert(&mut app, home.path(), &demo, &gain, "Gain");
     double_click_slot(&mut app, &w, slot, "Test Gain");
-    // The list's size: 400 wide, min(420, 30 n + 30) for its 3
-    // parameters, plus the header (360 × 120 while it loads and lists
-    // none).
+    // The list's size: 400 wide; its 3 parameters and the header need
+    // less than the least height, 240.
     let row = wait_for_plugin_window(
         &mut app,
         "Built-in Synth \u{2014} Test Gain",
-        Some((400.0, 30.0 * 3.0 + 30.0 + 37.0)),
+        Some((400.0, 240.0)),
     );
     let pw = row["number"].clone();
     for name in ["Gain", "Latency", "Wiggle"] {
@@ -5030,6 +5040,146 @@ fn gpui_plugin_inserts_and_eq_over_the_channel() {
         tracks.iter().any(|(_, n)| n == name) && !tracks_before.iter().any(|(_, n)| n == name),
         "{name:?} in {tracks:?}"
     );
+    app.quit();
+}
+
+/// Imports `tone` at the start of the demo in `w` and puts the test gain on
+/// the audio tracks' strip: the insert's slot ID, once it runs.
+fn tone_through_gain(app: &mut App, w: &Value, tone: &std::path::Path) -> u64 {
+    let doc = app.call("state.get", json!({"target": "document", "window": w}));
+    run_in(
+        app,
+        w,
+        "media.import",
+        json!({"path": tone, "seq": doc["selected_seq"], "tick": 0}),
+    );
+    let strip = strip_named(&mixer_state(app, w), "Audio 1")["id"].clone();
+    run_in(
+        app,
+        w,
+        "mixer.add_insert",
+        json!({"strip": strip, "plugin": "clap:vizdaw.test.gain"}),
+    );
+    let m = mixer_state(app, w);
+    let gain = inserts_on(&m, "Audio 1").last().unwrap().clone();
+    assert_eq!(gain["plugin"], "clap:vizdaw.test.gain", "{m}");
+    let slot = gain["slot"].as_u64().unwrap();
+    wait_for_insert(app, w, slot, |i| i["status"] == "live");
+    slot
+}
+
+/// The first two bars of the song in `w` as 32-bit float samples, from a
+/// bounce to `to`.
+fn bounced_samples(app: &mut App, w: &Value, to: &std::path::Path) -> Vec<f32> {
+    let params = json!({
+        "path": to, "bits": "32f", "rate": 48_000, "range": "selection", "start": 0,
+        "end": 8 * 15_360,
+    });
+    run_in(app, w, "file.bounce", params);
+    let (rate, ch, bits, _, halves) = read_wav16(to);
+    assert_eq!((rate, ch, bits), (48_000, 2, 32));
+    let pairs = halves.chunks_exact(2);
+    pairs
+        .map(|p| f32::from_bits(u32::from(p[0] as u16) | u32::from(p[1] as u16) << 16))
+        .collect()
+}
+
+/// The preset files under `dir`.
+fn preset_files(dir: &std::path::Path) -> Vec<PathBuf> {
+    let Ok(all) = std::fs::read_dir(dir) else {
+        return vec![];
+    };
+    all.flatten()
+        .flat_map(|e| match e.path() {
+            p if p.is_dir() => preset_files(&p),
+            p if p.extension().is_some_and(|x| x == "vizpreset") => vec![p],
+            _ => vec![],
+        })
+        .collect()
+}
+
+/// A preset of the user's own saved in one song sounds the same in another,
+/// sample by sample. A second running copy lists it, and is refused when it
+/// saves the same name.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn a_preset_is_saved_and_used_in_another_song() {
+    use core_control::ErrorCode;
+    let home = temp_home();
+    seed_catalog(home.path(), &[test_plugins::bundle()], &[]);
+    let (mut app, first) = start_demo(home.path());
+    let tone = home.path().join("tone.caf");
+    audio_file(&tone, 96_000);
+
+    let slot = tone_through_gain(&mut app, &first, &tone);
+    run_when_running(
+        &mut app,
+        &first,
+        "mixer.set_param",
+        json!({"slot": slot, "param": test_plugins::PARAM_GAIN, "value": "0.5"}),
+    );
+    run_in(
+        &mut app,
+        &first,
+        "mixer.save_preset",
+        json!({"slot": slot, "name": "Half"}),
+    );
+    let saved = bounced_samples(&mut app, &first, &home.path().join("first.wav"));
+
+    // A new song: the plug-in starts with its own sound, not the preset's.
+    let second = app.call("app.new_demo", json!({}))["window"].clone();
+    assert_ne!(second, first);
+    let slot = tone_through_gain(&mut app, &second, &tone);
+    let plain = bounced_samples(&mut app, &second, &home.path().join("plain.wav"));
+    let r = run_in(
+        &mut app,
+        &second,
+        "mixer.load_preset",
+        json!({"slot": slot, "preset": "Half"}),
+    );
+    assert_eq!(r["undo"], "Load Preset", "{r}");
+    let loaded = bounced_samples(&mut app, &second, &home.path().join("second.wav"));
+    assert!(saved.iter().any(|v| v.abs() > 0.01), "it sounds");
+    assert_ne!(saved, plain, "the preset is heard");
+    assert_eq!(saved.len(), loaded.len());
+    let differs = saved
+        .iter()
+        .zip(&loaded)
+        .position(|(a, b)| a.to_bits() != b.to_bits());
+    assert_eq!(differs, None, "the first sample that differs");
+
+    // A second copy: a channel of its own, the same user's folders.
+    let files = preset_files(&support_in(home.path()));
+    assert_eq!(files.len(), 1, "{files:?}");
+    let bytes = std::fs::read(&files[0]).unwrap();
+    let own = temp_home();
+    let folders = second_copy_env(home.path());
+    let folders: Vec<(&str, &str)> = folders.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let mut other = App::start_with(own.path(), false, &folders);
+    let w = other.call("app.new_demo", json!({}))["window"].clone();
+    let slot = tone_through_gain(&mut other, &w, &tone);
+    double_click_slot(&mut other, &w, slot, "Test Gain");
+    let title = "Audio 1 \u{2014} Test Gain";
+    let window = wait_for_plugin_window(&mut other, title, None)["number"].clone();
+    let menu = wait_in_tree(&mut other, &window, "Preset", |n| {
+        find_role(n, "button", "Preset")
+    });
+    other.call("ui.click", json!({"window": window, "element": menu["id"]}));
+    wait_in_tree(&mut other, &window, "the preset in the menu", |n| {
+        find_role(n, "menuitem", "Half")
+    });
+    let e = other.call_err(
+        "command.run",
+        json!({"id": "mixer.save_preset", "params": {"slot": slot, "name": "Half"}, "window": w}),
+    );
+    assert_eq!(e.code, ErrorCode::Failed, "{e:?}");
+    assert_eq!(
+        e.message, "You already have a Test Gain preset named \"Half\".",
+        "{e:?}"
+    );
+    assert_eq!(std::fs::read(&files[0]).unwrap(), bytes);
+    assert_eq!(preset_files(&support_in(home.path())), files);
+    other.quit();
     app.quit();
 }
 
@@ -6210,7 +6360,8 @@ fn gpui_x11_vst3_view_embeds_under_the_plugin_window() {
         &[test_plugins::vst3_bundle()],
         test_plugins::VST3_VIEW_ID,
         &[("VIZDAW_TEST_VST3_VIEW_FLAGS", &flags)],
-        Some((f64::from(w), f64::from(h) + 37.0)),
+        // No window is lower than 240.
+        Some((f64::from(w), (f64::from(h) + 37.0).max(240.0))),
     );
 }
 
@@ -9710,24 +9861,7 @@ fn gpui_references_open_back_make_and_flatten() {
         .expect("a Groove sequence");
     let sequences = doc["sequences"].as_array().unwrap().len();
 
-    // 1. A double-click on Groove's reference opens Groove.
-    let groove = wait_in_tree(&mut app, &w, "the Groove block", |n| block_on(n, "Groove"));
-    app.call(
-        "ui.click",
-        json!({"window": w, "element": groove, "count": 2}),
-    );
-    wait_for_state(&mut app, &w, "document", |d| {
-        d["selected_seq"] == groove_seq
-    });
-
-    // 2. Back is Song; a second Back has no parent.
-    run_in(&mut app, &w, "sequence.back", json!({}));
-    wait_for_state(&mut app, &w, "document", |d| d["selected_seq"] == song);
-    let e = app.call_err("command.run", json!({"id": "sequence.back", "window": w}));
-    assert_eq!(e.code, ErrorCode::Unavailable, "{e:?}");
-    assert_eq!(e.message, "There is no parent sequence to go back to.");
-
-    // 3. Make Reference with nothing selected.
+    // 1. Make Reference with nothing selected.
     let e = app.call_err(
         "command.run",
         json!({"id": "sequence.make_reference", "window": w}),
@@ -9737,6 +9871,23 @@ fn gpui_references_open_back_make_and_flatten() {
         e.message,
         "Select a time range in the ruler (or a block) first."
     );
+
+    // 2. A double-click on Groove's reference selects it and opens Groove.
+    let groove = wait_in_tree(&mut app, &w, "the Groove block", |n| block_on(n, "Groove"));
+    app.call(
+        "ui.click",
+        json!({"window": w, "element": groove, "count": 2}),
+    );
+    wait_for_state(&mut app, &w, "document", |d| {
+        d["selected_seq"] == groove_seq
+    });
+
+    // 3. Back is Song; a second Back has no parent.
+    run_in(&mut app, &w, "sequence.back", json!({}));
+    wait_for_state(&mut app, &w, "document", |d| d["selected_seq"] == song);
+    let e = app.call_err("command.run", json!({"id": "sequence.back", "window": w}));
+    assert_eq!(e.code, ErrorCode::Unavailable, "{e:?}");
+    assert_eq!(e.message, "There is no parent sequence to go back to.");
 
     // 4. The block menu makes a reference of Chords' block.
     let chords = wait_in_tree(&mut app, &w, "the Chords block", |n| block_on(n, "Chords"));
@@ -11064,7 +11215,7 @@ fn values_of<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
 
 /// Slice s88 Task 10: a loop range set over the channel is one undo step,
 /// Loop plays it (the real core, offline audio), a save keeps it in
-/// the current format (14), and Undo clears it.
+/// the current format, and Undo clears it.
 #[test]
 #[ignore = "needs a window server and VIZDAW_E2E_APP"]
 fn gpui_loops_a_set_range_over_the_channel() {
@@ -11133,8 +11284,8 @@ fn gpui_loops_a_set_range_over_the_channel() {
     run_in(&mut app, &w, "file.save_as", json!({"path": path}));
     let project: Value =
         serde_json::from_slice(&std::fs::read(path.join("project.json")).unwrap()).unwrap();
-    // Song format v17: plugin-suite adds the Builtin plug-in format.
-    assert_eq!(project["version"], 17);
+    // Song format v20: tracks may be hidden and locked.
+    assert_eq!(project["version"], 20);
     let mut ranges = Vec::new();
     values_of(&project, "loop_range", &mut ranges);
     assert_eq!(ranges, [&range], "the shown sequence's range alone");
@@ -12339,5 +12490,449 @@ fn gpui_manual_search_over_the_channel() {
         assert!(hit["page"].as_str().is_some_and(|p| !p.is_empty()), "{hit}");
         assert!(hit["excerpt"].is_string(), "{hit}");
     }
+    app.quit();
+}
+
+/// Ticks in a bar of four beats.
+const BAR: i64 = 4 * 15_360;
+
+/// A new song that plays four bars of a tone into a looper.
+struct Looped {
+    app: App,
+    w: Value,
+    mixer: Value,
+    /// The looper's own window.
+    panel: Value,
+    slot: Value,
+}
+
+/// Waits until the looper's window says that Loop 1 is `state`.
+fn loop_1_is(app: &mut App, panel: &Value, state: &str) {
+    wait_in_tree(app, panel, &format!("Loop 1 {state}"), |n| {
+        let button = find_role(n, "button", "Loop 1")?;
+        let now = button["value"].as_str()?;
+        now.starts_with(state).then_some(())
+    });
+}
+
+/// Picks a looper in the plug-in browser for "Audio 1" and records a beat of
+/// its tone into Loop 1. The song and the loop play on.
+fn song_with_a_loop(home: &std::path::Path) -> Looped {
+    let mut app = App::start(home, false);
+    let src = home.join("tone.caf");
+    // Four bars at 120 BPM.
+    audio_file(&src, 4 * 96_000);
+    let w = app.command("file.new", json!({}))["window"].clone();
+    app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
+    let d = app.call("state.get", json!({"target": "document", "window": w}));
+    let seq = d["selected_seq"].as_u64().unwrap();
+    let params = json!({"path": src, "seq": seq, "tick": 0});
+    let r = run_in(&mut app, &w, "media.import", params);
+    assert_eq!(r["undo"], "Import Audio", "{r}");
+
+    app.call("command.run", json!({"id": "window.mixer", "window": w}));
+    let mixer = wait_for_mixer_window(&mut app);
+    let add = "Add an effect to Audio 1";
+    let plus = wait_in_tree(&mut app, &mixer, add, |n| find_role(n, "button", add));
+    app.call("ui.click", json!({"window": mixer, "element": plus["id"]}));
+    let pick = wait_in_tree(&mut app, &mixer, "the browser's Looper row", |n| {
+        find_role(&children_of(n, "Plugin Browser")?, "button", "Looper")
+    });
+    app.call("ui.click", json!({"window": mixer, "element": pick["id"]}));
+    let m = wait_for_state(&mut app, &w, "mixer", |m| {
+        inserts_on(m, "Audio 1").len() == 1
+    });
+    let insert = inserts_on(&m, "Audio 1").remove(0);
+    assert_eq!(insert["plugin"], "builtin:looper", "{m}");
+    let slot = insert["slot"].clone();
+    wait_for_insert(&mut app, &w, slot.as_u64().unwrap(), |i| {
+        i["status"] == "live"
+    });
+
+    // The picked looper's own window shows what its loops do.
+    let deadline = Instant::now() + Duration::from_millis(WAIT_MS);
+    let panel = loop {
+        if let Some(row) = plugin_windows(&mut app).first() {
+            break row["number"].clone();
+        }
+        assert!(Instant::now() < deadline, "no window for the looper");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    loop_1_is(&mut app, &panel, "Empty");
+    let params = json!({"slot": slot, "loop": 1, "unit": "beats"});
+    run_in(&mut app, &w, "looper.set_length", params);
+    // The song would stop at the tone's end.
+    let range = json!({"start": 0, "end": 4 * BAR});
+    run_in(&mut app, &w, "transport.set_loop_range", range);
+    run_in(&mut app, &w, "transport.loop", json!({"on": true}));
+    run_in(&mut app, &w, "transport.play_stop", json!({}));
+    // Past the tone's own fade in.
+    app.wait(&w, json!({"condition": "tick_at_least", "tick": BAR / 2}));
+    run_in(&mut app, &w, "looper.loop_1", json!({"slot": slot}));
+    loop_1_is(&mut app, &panel, "Recording");
+    let t = app.call("state.get", json!({"target": "transport", "window": w}));
+    let beat_on = t["tick"].as_i64().unwrap() + BAR / 4;
+    app.wait(&w, json!({"condition": "tick_at_least", "tick": beat_on}));
+    run_in(&mut app, &w, "looper.loop_1", json!({"slot": slot}));
+    loop_1_is(&mut app, &panel, "Playing");
+    wait_for_undo(&mut app, &w, "Record Loop");
+    Looped {
+        app,
+        w,
+        mixer,
+        panel,
+        slot,
+    }
+}
+
+/// The looper (looper plan Task 15): picked in the plug-in browser, its
+/// Loop 1 button recorded and closed over the channel, saved, opened by a new
+/// app, put on a track and bounced. The bounce holds only that track: its
+/// range lies after the imported tone, and the looper is gone by then.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn a_loop_is_recorded_saved_and_sent_to_a_track() {
+    let home = temp_home();
+    let Looped {
+        mut app, w, slot, ..
+    } = song_with_a_loop(home.path());
+    run_in(&mut app, &w, "transport.stop", json!({}));
+    app.wait(&w, json!({"condition": "stopped"}));
+    let saved = home.path().join("Looped.vizdaw");
+    run_in(&mut app, &w, "file.save_as", json!({"path": saved}));
+    app.quit();
+
+    let mut app = App::start(home.path(), false);
+    let w = app.call("app.open", json!({"path": saved}))["window"].clone();
+    // One bar long after the tone, which To Track fills.
+    let range = json!({"start": 8 * BAR, "end": 9 * BAR});
+    run_in(&mut app, &w, "transport.set_loop_range", range.clone());
+    run_in(&mut app, &w, "transport.loop", json!({"on": true}));
+    let r = run_in(
+        &mut app,
+        &w,
+        "looper.to_track",
+        json!({"slot": slot, "loop": 1}),
+    );
+    let said = r["status"].as_str().unwrap_or_default();
+    assert!(said.starts_with("Loop 1 is on a new track"), "{r}");
+    let tracks = track_list(&mut app, &w);
+    assert!(
+        tracks.iter().any(|(_, name)| name == "Loop 1"),
+        "{tracks:?}"
+    );
+    run_in(&mut app, &w, "mixer.remove_insert", json!({"slot": slot}));
+
+    let mix = home.path().join("loop.wav");
+    let mut params = range;
+    params["path"] = json!(mix);
+    params["bits"] = json!("16");
+    params["rate"] = json!(48_000);
+    params["range"] = json!("selection");
+    run_in(&mut app, &w, "file.bounce", params);
+    let (_, _, _, frames, samples) = read_wav16(&mix);
+    assert!(frames >= 96_000, "{frames} frames of a bar's 96,000");
+    // The loop is a steady tone; its joins are inside it, so only the bar's
+    // own ends may be faded.
+    let quiet = |s: &&i16| s.unsigned_abs() < 1_000;
+    let inside = &samples[2 * 480..2 * 95_500];
+    assert_eq!(inside.iter().filter(quiet).count(), 0, "the loop is heard");
+    app.quit();
+}
+
+/// The meter of channel `name` in the Mixer window, as drawn: 14 points wide,
+/// 4 to the right of the fader.
+fn meter_drawn(app: &mut App, mixer: &Value, name: &str) -> Vec<[u8; 3]> {
+    let fader = wait_for_node(app, mixer, &format!("Fader of {name}"));
+    let windows = app.call("state.get", json!({"target": "windows"}));
+    let rows = windows["windows"].as_array().unwrap();
+    let row = rows.iter().find(|r| r["number"] == *mixer).unwrap();
+    let shot = app.launched.home.join("meter.png");
+    app.call("ui.screenshot", json!({"window": mixer, "path": shot}));
+    let image = image::open(&shot).unwrap().to_rgb8();
+    let scale = f64::from(image.width()) / row["content"]["width"].as_f64().unwrap();
+    let at = |key: &str| fader["frame"][key].as_f64().unwrap();
+    let px = |points: f64| (points * scale).round() as u32;
+    let x = at("x") + at("width") + 4.0;
+    let (left, right) = (px(x), px(x + 14.0));
+    let (top, bottom) = (px(at("y")), px(at("y") + at("height")));
+    // A window on a small screen can hide its lower end.
+    let bottom = bottom.min(image.height());
+    assert!(
+        right <= image.width() && bottom > top + px(100.0),
+        "the meter of {name} in a picture of {:?}: {fader}",
+        image.dimensions()
+    );
+    let rows = (top..bottom).flat_map(|y| (left..right).map(move |x| (x, y)));
+    rows.map(|(x, y)| image.get_pixel(x, y).0).collect()
+}
+
+/// An output for Loop 1 (loop outputs Task 9): sent to a new bus, whose meter
+/// shows it while the channel's falls silent; undone and done again; back on
+/// its channel when the bus goes, which the status line says; and kept in the
+/// file.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn a_loop_gets_its_own_output() {
+    let home = temp_home();
+    let Looped {
+        mut app,
+        w,
+        mixer,
+        panel,
+        slot,
+    } = song_with_a_loop(home.path());
+    let goes_to = |app: &mut App, to: &str| {
+        wait_in_tree(app, &panel, &format!("Loop 1 output {to}"), |n| {
+            let output = find_role(n, "button", "Loop 1 output")?;
+            (output["value"] == to).then_some(())
+        });
+    };
+    let r = run_in(&mut app, &w, "mixer.new_bus", json!({}));
+    assert_eq!(r["status"], "Bus 1", "{r}");
+    goes_to(&mut app, "This channel");
+    // Only the loop plays on.
+    let d = app.call("state.get", json!({"target": "document", "window": w}));
+    let (seq, track) = (&d["selected_seq"], &d["lanes"][0]);
+    assert_eq!(track["name"], "Audio 1", "{d}");
+    let params = json!({"seq": seq, "lane": track["id"], "mute": true});
+    run_in(&mut app, &w, "track.set_flags", params);
+    let silent = meter_drawn(&mut app, &mixer, "Bus 1");
+    // Waits until the loop is on the meter of `on` and not on that of `off`.
+    let heard = |app: &mut App, on: &str, off: &str| {
+        let deadline = Instant::now() + Duration::from_millis(WAIT_MS);
+        loop {
+            let lit = meter_drawn(app, &mixer, on) != silent;
+            if lit && meter_drawn(app, &mixer, off) == silent {
+                return;
+            }
+            assert!(Instant::now() < deadline, "the loop is not on {on} alone");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    heard(&mut app, "Audio 1", "Bus 1");
+
+    let bus = strip_named(&mixer_state(&mut app, &w), "Bus 1")["id"].clone();
+    let params = json!({"slot": slot, "loop": 1, "to": "bus", "bus": bus});
+    let r = run_in(&mut app, &w, "looper.set_output", params);
+    assert_eq!(r["undo"], "Change Looper", "{r}");
+    goes_to(&mut app, "Bus 1");
+    heard(&mut app, "Bus 1", "Audio 1");
+    run_in(&mut app, &w, "edit.undo", json!({}));
+    goes_to(&mut app, "This channel");
+    heard(&mut app, "Audio 1", "Bus 1");
+    run_in(&mut app, &w, "edit.redo", json!({}));
+    goes_to(&mut app, "Bus 1");
+    heard(&mut app, "Bus 1", "Audio 1");
+
+    let r = run_in(&mut app, &w, "mixer.remove_bus", json!({"strip": bus}));
+    let said = "Loop 1 on Audio 1 is back on its channel: Bus 1 was deleted.";
+    assert_eq!(r["status"], said, "{r}");
+    goes_to(&mut app, "This channel");
+    run_in(&mut app, &w, "edit.undo", json!({}));
+    goes_to(&mut app, "Bus 1");
+    heard(&mut app, "Bus 1", "Audio 1");
+
+    run_in(&mut app, &w, "transport.stop", json!({}));
+    app.wait(&w, json!({"condition": "stopped"}));
+    let saved = home.path().join("Routed.vizdaw");
+    run_in(&mut app, &w, "file.save_as", json!({"path": saved}));
+    app.quit();
+    let project = |path: &std::path::Path| -> Value {
+        serde_json::from_slice(&std::fs::read(path.join("project.json")).unwrap()).unwrap()
+    };
+
+    let mut app = App::start(home.path(), false);
+    let w = app.call("app.open", json!({"path": saved}))["window"].clone();
+    wait_for_insert(&mut app, &w, slot.as_u64().unwrap(), |i| {
+        i["status"] == "live"
+    });
+    let again = home.path().join("Again.vizdaw");
+    run_in(&mut app, &w, "file.save_as", json!({"path": again}));
+    let (was, now) = (project(&saved), project(&again));
+    assert_eq!(now["mixer"], was["mixer"]);
+    let (mut before, mut loops) = (Vec::new(), Vec::new());
+    values_of(&was, "loops", &mut before);
+    values_of(&now, "loops", &mut loops);
+    assert_eq!(loops, before, "the loops are as they were saved");
+    assert_eq!(loops.len(), 1, "one looper: {loops:?}");
+    assert_eq!(loops[0][0]["output"], json!({"bus": bus}), "{loops:?}");
+    assert!(loops[0][1].get("output").is_none(), "{loops:?}");
+    app.quit();
+}
+
+/// The tracks of the shown sequence as (name, muted), from the top.
+fn mutes(app: &mut App, w: &Value) -> Vec<(String, bool)> {
+    let d = app.call("state.get", json!({"target": "document", "window": w}));
+    let lanes = d["lanes"].as_array().unwrap().iter();
+    lanes
+        .map(|l| {
+            let name = l["name"].as_str().unwrap().to_owned();
+            (name, l["mute"].as_bool().unwrap())
+        })
+        .collect()
+}
+
+/// Bounce in Place: a track of the demo song bounced, taken back, done again,
+/// saved and opened by a new app. An app that runs offline never makes the
+/// built-in synth, so its tracks make no sound here, and the bounce says so.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn bounce_in_place_and_back() {
+    const ID: &str = "track.bounce_in_place";
+    let home = temp_home();
+    let (mut app, w) = start_demo(home.path());
+    let d = app.call("state.get", json!({"target": "document", "window": w}));
+    let seq = d["selected_seq"].as_u64().unwrap();
+    let lane = |d: &Value, name: &str| {
+        let mut lanes = d["lanes"].as_array().unwrap().iter();
+        lanes.find(|l| l["name"] == name).unwrap()["id"].clone()
+    };
+    let before = mutes(&mut app, &w);
+    let params = json!({"id": ID, "window": w, "params": {"seq": seq, "lane": lane(&d, "Chords")}});
+    let e = app.call_err("command.run", params);
+    let silent = "Chords made no sound, so nothing was added.";
+    assert!(e.message.contains(silent), "{e}");
+    assert_eq!(mutes(&mut app, &w), before);
+
+    let src = home.path().join("Tone.caf");
+    audio_file(&src, 96_000);
+    let params = json!({"path": src, "seq": seq, "tick": 0});
+    run_in(&mut app, &w, "media.import", params);
+    let before = mutes(&mut app, &w);
+    let d = app.call("state.get", json!({"target": "document", "window": w}));
+    let (name, _) = before.last().unwrap().clone();
+    let id = lane(&d, &name);
+    let r = run_in(&mut app, &w, ID, json!({"seq": seq, "lane": id}));
+    assert_eq!(r["undo"], "Bounce in Place", "{r}");
+    let mut after = before.clone();
+    after.last_mut().unwrap().1 = true;
+    after.push((format!("{name} (bounced)"), false));
+    assert_eq!(
+        mutes(&mut app, &w),
+        after,
+        "below its source, which is muted"
+    );
+    run_in(&mut app, &w, "edit.undo", json!({}));
+    assert_eq!(mutes(&mut app, &w), before);
+    run_in(&mut app, &w, "edit.redo", json!({}));
+    assert_eq!(mutes(&mut app, &w), after);
+    let saved = home.path().join("Bounced.vizdaw");
+    run_in(&mut app, &w, "file.save_as", json!({"path": saved}));
+    app.quit();
+
+    let mut app = App::start(home.path(), false);
+    let w = app.call("app.open", json!({"path": saved}))["window"].clone();
+    app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
+    assert_eq!(mutes(&mut app, &w), after);
+    let m = app.call("state.get", json!({"target": "media", "window": w}));
+    let media = m["items"].as_array().unwrap_or_else(|| panic!("{m}"));
+    assert_eq!(media.len(), 2, "{m}");
+    assert!(media.iter().all(|m| m["offline"] == false), "{m}");
+    assert!(media.iter().any(|m| m["origin"] == "bounced"), "{m}");
+    app.quit();
+}
+
+/// A beat from nothing over the channel: a pattern with 6 steps against 4,
+/// split, saved, opened again, bounced and exported, then made notes and
+/// back.
+#[test]
+#[ignore = "needs a window server and VIZDAW_E2E_APP"]
+fn a_beat_is_made_split_exported_and_reopened() {
+    const BAR: i64 = 4 * 15_360;
+    let tmp = temp_home();
+    let mut app = App::start(tmp.path(), false);
+    let home = app.launched.home.clone();
+    let w = app.command("file.new", json!({}))["window"].clone();
+    app.wait(&w, json!({"condition": "documents_at_least", "count": 1}));
+    run_in(&mut app, &w, "track.new_instrument", json!({}));
+    // The Step Editor offers a pattern of four bars on the selected track.
+    run_in(&mut app, &w, "editors.step_editor", json!({}));
+    let create = wait_in_tree(&mut app, &w, "Create Pattern", |n| {
+        find_role(n, "button", "Create Pattern")
+    });
+    let click = json!({"window": w, "element": create["id"]});
+    app.call("ui.click", click);
+    wait_in_tree(&mut app, &w, "the pattern", |n| {
+        labelled_like(n, "Rows meet")
+    });
+    let patterns = |app: &mut App, w: &Value| -> Vec<Value> {
+        let doc = app.call("state.get", json!({"target": "document", "window": w}));
+        let seq = doc["selected_seq"].clone();
+        let params = json!({"target": "regions", "seq": seq, "window": w});
+        let r = app.call("state.get", params);
+        let all = r["regions"].as_array().unwrap_or_else(|| panic!("{r}"));
+        let mut all: Vec<Value> = all
+            .iter()
+            .filter(|r| r["kind"] == "pattern")
+            .cloned()
+            .collect();
+        all.sort_by_key(|r| r["tick"].as_i64());
+        all
+    };
+    let region = patterns(&mut app, &w)[0]["event"].clone();
+    let get = |app: &mut App, w: &Value, region: &Value| {
+        run_in(app, w, "pattern.get", json!({"region": region}))["pattern"].clone()
+    };
+
+    // 6 against 4, in quarters.
+    let rows = get(&mut app, &w, &region)["rows"].clone();
+    for (i, steps) in [(0, "110 . 90 ."), (1, "100 . . 100x2 . .")] {
+        let row = rows[i]["row"].clone();
+        let n = steps.split(' ').count();
+        let size = json!({"region": region, "row": row, "steps": n, "size": "1/4"});
+        run_in(&mut app, &w, "pattern.set_row", size);
+        let set = json!({"region": region, "row": row, "steps": steps});
+        run_in(&mut app, &w, "pattern.set_steps", set);
+    }
+    let beat = get(&mut app, &w, &region);
+    assert_eq!(beat["rows_meet_every"], 12.0, "three bars: {beat}");
+    wait_for_node(&mut app, &w, "Rows meet every 3 bars");
+
+    // Split inside the six's second pass: the second piece goes on there.
+    let split = json!({"event": region, "tick": 2 * BAR});
+    run_in(&mut app, &w, "region.split", split);
+    let pieces = patterns(&mut app, &w);
+    assert_eq!(pieces.len(), 2, "{pieces:?}");
+
+    let saved = home.join("beat.vizdaw");
+    run_in(&mut app, &w, "file.save_as", json!({"path": saved}));
+    let before: Vec<Value> = pieces
+        .iter()
+        .map(|p| get(&mut app, &w, &p["event"]))
+        .collect();
+    app.quit();
+
+    let mut app = App::start(tmp.path(), false);
+    let w = app.call("app.open", json!({"path": saved}))["window"].clone();
+    let pieces = patterns(&mut app, &w);
+    let after: Vec<Value> = pieces
+        .iter()
+        .map(|p| get(&mut app, &w, &p["event"]))
+        .collect();
+    assert_eq!(after, before);
+
+    let wav = home.join("beat.wav");
+    let bounce = json!({"path": wav, "bits": "16", "rate": 48_000});
+    run_in(&mut app, &w, "file.bounce", bounce);
+    let (rate, _, _, frames, samples) = read_wav16(&wav);
+    assert!(rate == 48_000 && frames >= 4 * 96_000, "{frames} frames");
+    for bar in 0..4 {
+        let from = bar * 2 * 96_000;
+        let heard = samples[from..from + 96_000].iter().any(|s| *s != 0);
+        assert!(heard, "bar {} is silent", bar + 1);
+    }
+
+    let smf = home.join("beat.mid");
+    let r = run_in(&mut app, &w, "file.export_midi", json!({"path": smf}));
+    assert!(r.to_string().contains("Patterns became notes"), "{r}");
+    assert_eq!(&std::fs::read(&smf).unwrap()[..4], b"MThd");
+
+    let first = pieces[0]["event"].clone();
+    run_in(&mut app, &w, "pattern.to_notes", json!({"region": first}));
+    assert_eq!(patterns(&mut app, &w).len(), 1);
+    run_in(&mut app, &w, "edit.undo", json!({}));
+    assert_eq!(patterns(&mut app, &w).len(), 2);
+    assert_eq!(get(&mut app, &w, &first), before[0]);
     app.quit();
 }

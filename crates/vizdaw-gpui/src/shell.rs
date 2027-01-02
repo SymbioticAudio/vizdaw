@@ -23,7 +23,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use core_control::bindings::Keymap;
+use core_control::bindings::{KeyPlace, Keymap};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable,
@@ -39,6 +39,7 @@ use vizdaw_app::commands;
 use vizdaw_app::editor::{DetailSlot, MainView, PaneSide, PaneView, ViewLayouts};
 use vizdaw_app::marker_list::{MarkerList, MarkerListRow};
 use vizdaw_app::mixer::MixerPlacement;
+use vizdaw_app::pattern_hits::CONVERT_TO_NOTES;
 use vizdaw_app::record::PopoverHost;
 use vizdaw_app::strip_chart::ChartSlot;
 use vizdaw_app::surface_relay::RelayStep;
@@ -58,6 +59,7 @@ use crate::detail_pane::{self, DetailPaneState};
 use crate::drum_grid::{DrumGridState, DrumGridView};
 use crate::edit_focus::{self, Opened};
 use crate::frame_stats::{self, FrameStats};
+use crate::hidden_list::HiddenState;
 use crate::icons;
 use crate::list_editor::{ListEditor, ListState};
 use crate::menu_bar::MenuBar;
@@ -70,6 +72,8 @@ use crate::panes::{self, HostState, PaneDrag};
 use crate::piano_roll::{PianoRoll, RollState};
 use crate::record_popover::{PopoverState, RecordPopover};
 use crate::registry::{RegistryScope, SharedRegistry};
+use crate::sheets::pattern_row;
+use crate::step_editor::{StepEditorPane, StepEditorState};
 use crate::strip_chart::{StripChart, StripChartState};
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::track_headers::{self, HeaderInput, HeadersState, Rename, TrackHeaders};
@@ -80,6 +84,8 @@ use crate::transport_fields::TransportFields;
 pub const STATUS_TIMEOUT: Duration = Duration::from_secs(6);
 /// How often DSP Load reads the engine's load (Swift: 0.25 s).
 pub const DSP_POLL: Duration = Duration::from_millis(250);
+/// How often at most the mixer is read for the hidden tracks' count.
+const HIDDEN_READ_EVERY: Duration = Duration::from_millis(100);
 /// How many frames [`DocumentWindow::fit_log`] keeps.
 const FIT_LOG_KEPT: usize = 32;
 /// One frame's pane host area and the centre's bounds in it.
@@ -92,6 +98,142 @@ struct Flash {
     bounds: Bounds<gpui::Pixels>,
     _timer: Task<()>,
 }
+
+/// A menu or popover of the document window.
+struct Popup {
+    open: fn(&DocumentWindow, &App) -> bool,
+    close: fn(&mut DocumentWindow, &mut Window, &mut Context<DocumentWindow>),
+}
+
+/// Every menu and popover of the window, in the one list that Escape closes,
+/// that closes when the view or a pane changes, and that says whether any is
+/// open: a new one goes here.
+const POPUPS: &[Popup] = &[
+    Popup {
+        open: |v, _| v.track_headers.add_menu_open,
+        close: |v, _, _| v.track_headers.add_menu_open = false,
+    },
+    Popup {
+        open: |v, _| v.track_headers.input_picker.is_some(),
+        close: |v, _, _| v.track_headers.input_picker = None,
+    },
+    Popup {
+        open: |v, _| v.track_headers.routing_picker.is_some(),
+        close: |v, _, _| v.track_headers.routing_picker = None,
+    },
+    Popup {
+        open: |v, _| v.track_headers.menu.is_some(),
+        close: |v, _, _| v.track_headers.menu = None,
+    },
+    Popup {
+        open: |v, _| v.track_headers.lane_menu.is_some(),
+        close: |v, _, _| v.track_headers.lane_menu = None,
+    },
+    Popup {
+        open: |v, _| v.track_headers.hidden_open,
+        close: |v, _, _| v.track_headers.hidden_open = false,
+    },
+    Popup {
+        open: |v, cx| v.strips_open(cx),
+        close: |v, _, cx| {
+            v.escape_strips(cx);
+        },
+    },
+    Popup {
+        open: |v, _| v.more_open,
+        close: |v, _, _| v.more_open = false,
+    },
+    Popup {
+        open: |v, _| v.click_menu.is_some(),
+        close: |v, _, _| v.click_menu = None,
+    },
+    Popup {
+        open: |v, _| v.transport_fields.popover().is_some(),
+        close: |v, window, cx| {
+            v.close_field_popover(window, cx);
+        },
+    },
+    Popup {
+        open: |v, cx| v.faults_open(cx),
+        close: |v, _, cx| {
+            v.escape_faults(cx);
+        },
+    },
+    Popup {
+        open: |v, cx| v.record_popover_open(cx),
+        close: |v, window, cx| {
+            v.escape_record_popover(window, cx);
+        },
+    },
+    Popup {
+        open: |v, _| v.arrangement.any_menu_open(),
+        close: |v, _, _| {
+            v.arrangement.close_menus();
+        },
+    },
+    Popup {
+        open: |v, _| v.pane_menu.is_some(),
+        close: |v, _, _| v.pane_menu = None,
+    },
+    Popup {
+        open: |v, _| v.sequences.menu_open(),
+        close: |v, _, _| {
+            v.sequences.close_menu();
+        },
+    },
+    Popup {
+        open: |v, cx| v.media_pool.read(cx).menu_open(),
+        close: |v, _, cx| v.media_pool.update(cx, |p, cx| p.close_menu(cx)),
+    },
+    Popup {
+        open: |v, _| v.list_editor.menu_open(),
+        close: |v, _, _| {
+            v.list_editor.close_menu();
+        },
+    },
+    Popup {
+        open: |v, _| v.piano_roll.menu_open(),
+        close: |v, _, _| {
+            v.piano_roll.close_menu();
+        },
+    },
+    Popup {
+        open: |v, _| v.strip_chart.menu_open(),
+        close: |v, _, _| {
+            v.strip_chart.close_menu();
+        },
+    },
+    Popup {
+        open: |v, _| v.controllers_chart.menu_open(),
+        close: |v, _, _| {
+            v.controllers_chart.close_menu();
+        },
+    },
+    Popup {
+        open: |v, _| v.drum_grid.menu_open(),
+        close: |v, _, _| {
+            v.drum_grid.close_menu();
+        },
+    },
+    Popup {
+        open: |v, _| v.step_editor.menu.is_some(),
+        close: |v, _, _| {
+            v.step_editor.close_menu();
+        },
+    },
+    Popup {
+        open: |v, _| v.audio_editor.menu_open(),
+        close: |v, _, _| {
+            v.audio_editor.close_menu();
+        },
+    },
+    Popup {
+        open: |v, _| v.menu_bar_open(),
+        close: |v, _, _| {
+            v.menu_bar.as_mut().map(MenuBar::close);
+        },
+    },
+];
 
 pub struct DocumentWindow {
     app: Entity<AppState>,
@@ -145,9 +287,12 @@ pub struct DocumentWindow {
     more_click: Option<Vec<usize>>,
     /// Reads the DSP load every [`DSP_POLL`] while DSP Load is on the bar.
     _dsp_poll: Option<Task<()>>,
+    /// The mixer was just read for the hidden tracks: not again until this
+    /// ends (see [`Self::follow_hidden_channels`]).
+    hidden_hold: Option<Task<()>>,
     /// The step key last run whose key has not come up: a key-down for it
     /// before then is the key repeating.
-    step_key_down: Option<SharedString>,
+    pub(crate) step_key_down: Option<SharedString>,
     /// The pane whose picker menu is open.
     pub(crate) pane_menu: Option<PaneSide>,
     /// A pane divider being dragged.
@@ -165,6 +310,7 @@ pub struct DocumentWindow {
     pub(crate) controllers_chart: StripChart,
     /// The bottom pane's Drum Grid.
     pub(crate) drum_grid: DrumGridView,
+    pub(crate) step_editor: StepEditorPane,
     /// What the bottom pane last showed; `None` before the first draw.
     pub(crate) opened: Option<Opened>,
     /// The pane that had this window's keyboard at the last draw, while
@@ -347,9 +493,11 @@ impl DocumentWindow {
     ) -> Self {
         let mut subscriptions = vec![
             cx.observe_in(&app, window, move |this, app, window, cx| {
+                this.end_hidden_drum_rename(window, cx);
                 match kind {
                     WindowKind::Document => {
                         this.end_stale_rename(window, cx);
+                        this.follow_hidden_channels(cx);
                         this.follow_region_name(window, cx);
                         this.follow_sequence_rename(window, cx);
                         this.follow_views(window, cx);
@@ -399,6 +547,7 @@ impl DocumentWindow {
                     this.end_shuttle(cx);
                     // A step key let go elsewhere still counts as up.
                     this.step_key_down = None;
+                    crate::press_time::all_up(cx);
                     this.cancel_ruler_drag(cx);
                     this.cancel_pane_drag(cx);
                     this.end_lane_resize();
@@ -414,6 +563,8 @@ impl DocumentWindow {
                     this.charts_deactivated(cx);
                     // So does a Drum Grid stroke.
                     this.drum_deactivated(cx);
+                    // And a Step Editor press.
+                    this.step_end_press(cx);
                     // And an Audio Editor drag (a document window's only).
                     this.audio_deactivated(cx);
                 }
@@ -459,6 +610,7 @@ impl DocumentWindow {
             let (pane_chart, controllers_chart) =
                 (&mut this.strip_chart, &mut this.controllers_chart);
             let drum_grid = &mut this.drum_grid;
+            let step_editor = &mut this.step_editor;
             let audio_editor = &mut this.audio_editor;
             let list_editor = &mut this.list_editor;
             // A sheet's field edit ends with its window: the document's
@@ -503,6 +655,7 @@ impl DocumentWindow {
                             DocumentWindow::roll_closing(roll, d);
                             DocumentWindow::charts_closing([pane_chart, controllers_chart], d);
                             DocumentWindow::drum_closing(drum_grid, d);
+                            DocumentWindow::step_closing(step_editor, d);
                             DocumentWindow::audio_closing(audio_editor, d);
                         }
                         // Its views' presses on its own slot only
@@ -512,6 +665,7 @@ impl DocumentWindow {
                             DocumentWindow::roll_closing(roll, d);
                             DocumentWindow::charts_closing([pane_chart], d);
                             DocumentWindow::drum_closing(drum_grid, d);
+                            DocumentWindow::step_closing(step_editor, d);
                         }
                         _ => {}
                     }
@@ -550,6 +704,10 @@ impl DocumentWindow {
             weak.update(cx, |this, cx| this.should_close(window, cx))
                 .unwrap_or(true)
         });
+        if kind == WindowKind::Document {
+            // A song that opens with hidden tracks.
+            cx.defer_in(window, |this, _, cx| this.follow_hidden_channels(cx));
+        }
         DocumentWindow {
             // The Mixer window's transport is the document's: its own
             // window polls it.
@@ -589,6 +747,7 @@ impl DocumentWindow {
             click_menu: None,
             more_click: None,
             _dsp_poll: None,
+            hidden_hold: None,
             step_key_down: None,
             pane_menu: None,
             pane_drag: None,
@@ -598,6 +757,7 @@ impl DocumentWindow {
             strip_chart: StripChart::new(ChartSlot::from(slot), cx),
             controllers_chart: StripChart::new(ChartSlot::Controllers, cx),
             drum_grid: DrumGridView::new(slot, cx),
+            step_editor: StepEditorPane::new(slot, cx),
             opened: None,
             had_keys: None,
             audio_editor: AudioEditorView::new(cx),
@@ -711,6 +871,16 @@ impl DocumentWindow {
                     .flatten()
             });
             let Some(c) = command else { continue };
+            // A looper's press opens nothing, and counts from its message.
+            if vizdaw_app::looper::is_command(&c.id) {
+                crate::looper_keys::run(&c.id, doc, c.host_time_ns, cx);
+                continue;
+            }
+            // So does a tap.
+            if c.id == commands::TAP_TEMPO {
+                self.with_model(cx, |d| d.tap_tempo(c.host_time_ns));
+                continue;
+            }
             let rest: Vec<RelayStep> = steps.collect();
             if c.programmatic {
                 // Outside this window's update, as the channel runs it
@@ -742,6 +912,11 @@ impl DocumentWindow {
                 });
             }
             return;
+        }
+        // No tap waits any more: a run that is over ends.
+        if self.read_model(cx, DocumentModel::tapping) == Some(true) {
+            let now = vizdaw_app::looper::host_ns(Instant::now());
+            self.with_model(cx, |d| d.tap_poll(now));
         }
     }
 
@@ -935,16 +1110,44 @@ impl DocumentWindow {
             });
             return;
         }
+        if action.id.as_ref() == vizdaw_app::plugin_prefs::SHOW_PRESETS_FOLDER {
+            crate::control::show_presets_folder(None, self.doc, cx);
+            return;
+        }
+        // They act on the plug-in window in front, which this is not.
+        if vizdaw_app::presets::IDS.contains(&action.id.as_ref()) {
+            let doc = self.doc;
+            self.app.update(cx, |s, cx| {
+                let why = vizdaw_app::presets::NO_PLUGIN_WINDOW.to_owned();
+                s.store.with_document(doc, |d, _| d.set_status(Some(why)));
+                cx.notify();
+            });
+            return;
+        }
         // Close Detail Editor in an editor window closes that window, as
         // Close Window does (owner ruling 2026-12-01).
         if action.id.as_ref() == "editors.close_detail" && self.kind.torn().is_some() {
             self.close_by_hand(window, cx);
             return;
         }
+        if vizdaw_app::looper::is_command(&action.id) {
+            crate::looper_keys::down(&action.id, self.doc, cx);
+            return;
+        }
+        if action.id.as_ref() == commands::TAP_TEMPO {
+            if let Some(pressed) = crate::press_time::down(cx) {
+                self.with_model(cx, |d| d.tap_tempo(Some(pressed)));
+            }
+            return;
+        }
         // A Region command asks as its menu item does.
         if commands::REGION_COMMANDS.contains(&action.id.as_ref()) {
             self.region_command(&RegionCommand::menu(action.id.clone()), window, cx);
             return;
+        }
+        // A name still being typed comes before its track hides or locks.
+        if vizdaw_app::track_flags::is_command(&action.id) {
+            self.commit_rename(window, cx);
         }
         self.sync_edit_pane(window, cx);
         let editor = self.pane_editor(cx);
@@ -1006,8 +1209,19 @@ impl DocumentWindow {
             {
                 self.begin_rename(lane, window, cx);
             }
+            (Some(Err(e)), _)
+                if e.dialog.as_deref() == Some(vizdaw_app::bounce_in_place::TITLE) =>
+            {
+                crate::sheets::bounce_in_place::show(self, window, cx);
+            }
             (Some(Err(e)), _) if e.dialog.as_deref() == Some(clipboard::REPEAT_DIALOG) => {
                 crate::sheets::repeat::show(self, window, cx);
+            }
+            // The Step Editor's own, on its selected row.
+            (Some(Err(e)), _) if pattern_row::Ask::of(e.dialog.as_deref()).is_some() => {
+                if let Some(ask) = pattern_row::Ask::of(e.dialog.as_deref()) {
+                    pattern_row::show(self, ask, window, cx);
+                }
             }
             // The region menu's own sheet, on the one selected region.
             (Some(Err(e)), _)
@@ -1184,14 +1398,16 @@ impl DocumentWindow {
         .detach();
     }
 
-    /// A step entry key: runs its command, except that a held key repeats
-    /// only rest, tie and Delete Last Step (Swift `KeyDispatch.repeating`).
+    /// A key of step entry or the Step Editor: runs its command, except
+    /// that a held key repeats only rest, tie and Delete Last Step (Swift
+    /// `KeyDispatch.repeating`), and in the Step Editor what moves.
     /// A Step menu item is not a key: it always runs and leaves the held
     /// key as it was.
     pub fn step_key(&mut self, action: &StepKey, window: &mut Window, cx: &mut Context<Self>) {
         if !action.from_menu {
             if self.step_key_down.as_ref() == Some(&action.id)
                 && !vizdaw_app::step_entry::repeats(&action.id)
+                && !vizdaw_app::step_editor::repeats(&action.id)
             {
                 return;
             }
@@ -1199,7 +1415,9 @@ impl DocumentWindow {
         }
         self.run_command(&RunCommand::new(action.id.clone()), window, cx);
         // A step moves the transport: the readouts read it now.
-        self.after_transport(window, cx);
+        if !menus::is_step_editor_key(&action.id) {
+            self.after_transport(window, cx);
+        }
     }
 
     /// Modify › Templates › ‹name›: runs that template on this window's
@@ -1435,11 +1653,17 @@ impl DocumentWindow {
 
     /// Esc: the Faults popover closes; true when it was open.
     pub(crate) fn escape_faults(&mut self, cx: &mut Context<Self>) -> bool {
-        let open = self.read_model(cx, DocumentModel::shows_faults) == Some(true);
+        let open = self.faults_open(cx);
         if open {
             self.close_faults(cx);
         }
         open
+    }
+
+    /// Whether the Faults popover is open here: an editor window has no
+    /// bar to show it.
+    fn faults_open(&self, cx: &App) -> bool {
+        self.kind.torn().is_none() && self.read_model(cx, DocumentModel::shows_faults) == Some(true)
     }
 
     /// Runs `f` on the shuttle and the window's document.
@@ -1558,11 +1782,12 @@ impl DocumentWindow {
         }
     }
 
-    /// Track `lane` of the shown sequence, as last fetched.
+    /// Track `lane` of the shown sequence, as last fetched; `None` while
+    /// it is hidden (it has no header then).
     pub(crate) fn lane(&self, lane: u64, cx: &App) -> Option<LaneRow> {
         let s = self.app.read(cx);
         let d = s.store.document(self.doc)?;
-        d.lanes().iter().find(|l| l.id == lane).cloned()
+        d.visible_lanes().find(|l| l.id == lane).cloned()
     }
 
     pub(crate) fn select_track(&mut self, lane: u64, extend: bool, cx: &mut Context<Self>) {
@@ -1592,7 +1817,20 @@ impl DocumentWindow {
     /// Escape: each mixer in this window closes one thing: a menu, the
     /// plug-in browser or the MIDI FX popover.
     fn escape_strips(&mut self, cx: &mut Context<Self>) -> bool {
-        let views: Vec<_> = [
+        let mut closed = false;
+        for v in self.strip_views() {
+            closed |= v.update(cx, |v, cx| v.escape(cx));
+        }
+        closed
+    }
+
+    /// A strip view of this window has a menu or popover open.
+    fn strips_open(&self, cx: &App) -> bool {
+        self.strip_views().iter().any(|v| v.read(cx).popup_open(cx))
+    }
+
+    fn strip_views(&self) -> Vec<Entity<crate::mixer_view::MixerView>> {
+        [
             &self.mix_view,
             &self.pane_mixer,
             &self.window_mixer,
@@ -1601,12 +1839,7 @@ impl DocumentWindow {
         .into_iter()
         .flatten()
         .map(|p| p.view.clone())
-        .collect();
-        let mut closed = false;
-        for v in views {
-            closed |= v.update(cx, |v, cx| v.escape(cx));
-        }
-        closed
+        .collect()
     }
 
     /// An input picker opens: the document reads its input again (the
@@ -1653,6 +1886,7 @@ impl DocumentWindow {
 
     fn status_line(
         status: String,
+        offer: bool,
         scope: &mut RegistryScope,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -1680,6 +1914,21 @@ impl DocumentWindow {
                     .whitespace_nowrap()
                     .child(status),
             )
+            // A note refused in a pattern: what to do about it.
+            .children(offer.then(|| {
+                transport_bar::button(
+                    "convert-pattern",
+                    CONVERT_TO_NOTES,
+                    true,
+                    colors::bar(),
+                    scope,
+                )
+                .h(px(20.))
+                .min_w(px(0.))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.with_model(cx, |d| d.convert_offered_pattern());
+                }))
+            }))
             .child(
                 transport_bar::button("dismiss-status", "Dismiss", true, colors::bar(), scope)
                     .h(px(20.))
@@ -1695,12 +1944,16 @@ impl DocumentWindow {
     /// name trimmed; blank or unchanged sends nothing), Escape cancels,
     /// focus loss commits. A rename already open is committed first (as
     /// its field losing the focus would); then a track not shown does
-    /// nothing.
+    /// nothing, and a locked one says so.
     pub fn begin_rename(&mut self, lane: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.end_rename(true, window, cx);
         let Some(row) = self.lane(lane, cx) else {
             return;
         };
+        if row.locked {
+            self.set_status(&vizdaw_app::track_flags::locked_text(&row.name), cx);
+            return;
+        }
         let field = cx.new(|cx| TextInput::new("Name", cx).with_text(&row.name));
         let focus = field.focus_handle(cx);
         let subscriptions = vec![
@@ -1725,8 +1978,9 @@ impl DocumentWindow {
     }
 
     /// Ends the open rename, renaming the track if `commit` and it is still
-    /// there. The field goes, and the keyboard returns to the window (so
-    /// the single-key shortcuts work again) unless focus moved elsewhere.
+    /// there, hidden or not. The field goes, and the keyboard returns to
+    /// the window (so the single-key shortcuts work again) unless focus
+    /// moved elsewhere.
     fn end_rename(&mut self, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(rename) = self.track_headers.rename.take() else {
             return;
@@ -1734,7 +1988,7 @@ impl DocumentWindow {
         let focus = rename.field.focus_handle(cx);
         let name = rename.field.read(cx).text().to_owned();
         self.with_model(cx, |d| d.end_text_editing(RENAME_OWNER));
-        if commit && self.lane(rename.lane, cx).is_some() {
+        if commit && self.has_lane(rename.lane, cx) {
             let lane = rename.lane;
             self.with_model(cx, |d| d.rename_track(lane, &name));
         }
@@ -1770,13 +2024,40 @@ impl DocumentWindow {
         }
     }
 
-    /// A rename whose track is no longer shown (Undo removed it, the
-    /// lanes were fetched again without it) ends without a command.
+    /// While tracks are hidden, reads the mixer again when the document
+    /// moved: their count and list say whose channel is soloed or muted,
+    /// also with no mixer in view. At most every [`HIDDEN_READ_EVERY`],
+    /// then once more if it is behind still (a busy core, a drag).
+    fn follow_hidden_channels(&mut self, cx: &mut Context<Self>) {
+        let behind = self.read_model(cx, DocumentModel::hidden_channels_stale);
+        if self.hidden_hold.is_some() || behind != Some(true) {
+            return;
+        }
+        self.with_model(cx, DocumentModel::read_hidden_channels);
+        self.hidden_hold = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HIDDEN_READ_EVERY).await;
+            this.update(cx, |this, cx| {
+                this.hidden_hold = None;
+                this.follow_hidden_channels(cx);
+            })
+            .ok();
+        }));
+    }
+
+    /// Whether the shown sequence has track `lane`, hidden or not.
+    fn has_lane(&self, lane: u64, cx: &App) -> bool {
+        self.read_model(cx, |d| d.lanes().iter().any(|l| l.id == lane)) == Some(true)
+    }
+
+    /// A rename whose track is no longer there (Undo removed it, the
+    /// lanes were fetched again without it) ends without a command. One
+    /// whose track hid is committed: the name was typed for it. One whose
+    /// track was locked ends with the status line naming what was typed.
     fn end_stale_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(lane) = self.renaming()
-            && self.lane(lane, cx).is_none()
+            && self.lane(lane, cx).is_none_or(|l| l.locked)
         {
-            self.end_rename(false, window, cx);
+            self.end_rename(self.has_lane(lane, cx), window, cx);
         }
     }
 
@@ -1795,8 +2076,10 @@ impl DocumentWindow {
     /// The main view or a pane changed (a menu item, a key, the channel,
     /// the transport bar, a picker): the track header's rename is
     /// committed (Swift ends the text edits of what the panes and the
-    /// centre show first), an open picker closes, and an arrangement the
-    /// Mix view now hides keeps no press, menu or keyboard.
+    /// centre show first), every open menu and popover closes (one in a
+    /// pane now hidden could be neither seen nor closed, and would keep
+    /// the Step Editor's keys), and an arrangement the Mix view now hides
+    /// keeps no press or keyboard.
     fn follow_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.read_model(cx, seen_views);
         if now == self.views_seen {
@@ -1808,8 +2091,15 @@ impl DocumentWindow {
         };
         self.end_rename(true, window, cx);
         self.end_sequence_rename(true, window, cx);
-        self.sequences.close_menu();
-        self.pane_menu = None;
+        for p in POPUPS {
+            // A strip's menus close one at a time.
+            for _ in 0..4 {
+                if !(p.open)(self, cx) {
+                    break;
+                }
+                (p.close)(self, window, cx);
+            }
+        }
         // The dragged pane changed under the drag (the main view went, or
         // its key, the channel or a picker set it): the drag was seeded
         // from what is no longer there, so it ends, setting nothing.
@@ -1825,19 +2115,13 @@ impl DocumentWindow {
         cx.notify();
     }
 
-    /// The Mix view hides the arrangement: its drags end, its menus and the
-    /// track headers' close, and its keyboard returns to the window.
+    /// The Mix view hides the arrangement: its drags end, and its keyboard
+    /// returns to the window.
     fn arrangement_hidden(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_ruler_drag(cx);
         if self.arrangement.pressing() {
             self.cancel_block_drag(cx);
         }
-        self.arrangement.close_menus();
-        self.track_headers.add_menu_open = false;
-        self.track_headers.input_picker = None;
-        self.track_headers.routing_picker = None;
-        self.track_headers.menu = None;
-        self.track_headers.lane_menu = None;
         if self.arrangement.focus_handle().is_focused(window) {
             window.focus(&self.focus, cx);
         }
@@ -1909,7 +2193,7 @@ impl DocumentWindow {
             self.app.update(cx, |s, _| s.poll(doc));
             return;
         }
-        if let Some(seq) = self.slot_key(&event.keystroke, cx) {
+        if let Some(seq) = self.slot_key(&event.keystroke, window, cx) {
             cx.stop_propagation();
             let doc = self.doc;
             self.app.update(cx, |s, _| {
@@ -1932,65 +2216,48 @@ impl DocumentWindow {
     }
 
     /// The sequence whose keyboard slot `k` presses in this window.
-    fn slot_key(&self, k: &Keystroke, cx: &Context<Self>) -> Option<u64> {
+    fn slot_key(&self, k: &Keystroke, window: &Window, cx: &Context<Self>) -> Option<u64> {
+        let place = self.key_place(window, cx);
         let s = self.app.read(cx);
         let reserve = s.keys.reserve_number_row(&s.prefs);
         let d = s.store.document(self.doc)?;
-        crate::sequences_pane::slot_pressed(k, d, s.keys.keymap(), reserve)
+        crate::sequences_pane::slot_pressed(k, d, s.keys.keymap(), place, reserve)
     }
 
-    /// Escape's first work: a key held on the roll's keyboard strip is
-    /// let go, else every open menu list and popover closes. True when
-    /// there was something to do (the key goes no further; a waiting MIDI
-    /// learn is cancelled only by the next Esc).
+    /// Escape's first work: a run of taps is dropped, or a key held on the
+    /// roll's keyboard strip is let go, else every open menu list and
+    /// popover closes. True when there was something to do (the key goes no
+    /// further; a waiting MIDI learn is cancelled only by the next Esc).
     pub(crate) fn escape_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.release_roll_key(cx) {
-            return true;
-        }
-        let headers = std::mem::take(&mut self.track_headers.add_menu_open)
-            | self.track_headers.input_picker.take().is_some()
-            | self.track_headers.routing_picker.take().is_some()
-            | self.track_headers.menu.take().is_some()
-            | self.track_headers.lane_menu.take().is_some()
-            | self.escape_strips(cx);
-        let more = std::mem::take(&mut self.more_open);
-        self.more_click = None;
-        let click_menu = self.click_menu.take().is_some();
-        let field_popover = self.close_field_popover(window, cx);
-        let faults = self.escape_faults(cx);
-        let record = self.escape_record_popover(window, cx);
-        let arrangement = self.arrangement.close_menus();
-        let detail = self.pane_menu.take().is_some();
-        let sequences = self.sequences.close_menu();
-        let list = self.list_editor.close_menu();
-        let roll = self.piano_roll.close_menu();
-        let charts = self.strip_chart.close_menu()
-            | self.controllers_chart.close_menu()
-            | self.drum_grid.close_menu()
-            | self.audio_editor.close_menu();
-        if self.menu_bar.as_mut().is_some_and(MenuBar::close)
-            || headers
-            || more
-            || click_menu
-            || field_popover
-            || faults
-            || record
-            || arrangement
-            || detail
-            || sequences
-            || list
-            || roll
-            || charts
+        if self.with_model(cx, DocumentModel::cancel_taps) == Some(true)
+            || self.release_roll_key(cx)
         {
-            cx.notify();
             return true;
         }
-        false
+        self.more_click = None;
+        let mut closed = false;
+        for p in POPUPS {
+            if (p.open)(self, cx) {
+                (p.close)(self, window, cx);
+                closed = true;
+            }
+        }
+        if closed {
+            cx.notify();
+        }
+        closed
+    }
+
+    /// A menu or popover is open in this window: what Escape closes first
+    /// ([`POPUPS`]).
+    fn popup_open(&self, cx: &App) -> bool {
+        POPUPS.iter().any(|p| (p.open)(self, cx))
     }
 
     /// The held key is up: one landing if it stepped.
-    fn key_up(&mut self, _: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key_up(&mut self, e: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.step_key_down = None;
+        crate::press_time::up(e, cx);
         // Any key up ends a hold (a landing only if a key step happened):
         // the held keys are whatever the keymap says.
         self.with_shuttle(cx, |sh, d| sh.key_up(d));
@@ -2075,16 +2342,17 @@ impl DocumentWindow {
     }
 
     /// Saves (asking for a location when untitled), then closes the window
-    /// if `close` and the save went through.
+    /// if `close` and the save went through, that of its loops too.
     fn save_then_close(&mut self, close: bool, window: &mut Window, cx: &mut Context<Self>) {
         let doc = self.doc;
         let result = self.app.update(cx, |s, cx| {
             let r = s.save(doc);
             cx.notify();
-            r
+            let closes = close && r == SaveAction::Saved && s.save_loops(doc);
+            (r, closes)
         });
-        match result {
-            SaveAction::Saved if close => window.remove_window(),
+        match result.0 {
+            _ if result.1 => window.remove_window(),
             SaveAction::NeedsSaveAs => self.prompt_save_as(close, window, cx),
             _ => {}
         }
@@ -2133,7 +2401,7 @@ impl DocumentWindow {
     ) {
         let saved = self.app.update(cx, |s, cx| {
             cx.notify();
-            s.save_as(doc, path).is_ok()
+            s.save_as(doc, path).is_ok() && (!close || s.save_loops(doc))
         });
         if saved && close {
             window.remove_window();
@@ -2248,6 +2516,8 @@ struct RegionParts<'a> {
     picker: Option<(u64, Vec<crate::input_picker::PickerRow>)>,
     /// The open header menu's entries.
     header_menu: Option<Vec<track_headers::HeaderEntry>>,
+    /// The hidden tracks: their count and list.
+    hidden: Option<HiddenState>,
     /// The open block menu's Takes ▸.
     block_takes: Option<track_headers::HeaderEntry>,
     selected: &'a [u64],
@@ -2260,6 +2530,8 @@ struct RegionParts<'a> {
     controlled: Option<StripChartState>,
     /// The bottom pane's Drum Grid.
     drummed: Option<DrumGridState>,
+    /// The bottom pane's Step Editor.
+    stepped: Option<StepEditorState>,
     /// The bottom pane's Audio Editor.
     audio: Option<AudioEditorState>,
 }
@@ -2351,6 +2623,7 @@ impl DocumentWindow {
                                 bars: parts.bars,
                                 picker: parts.picker,
                                 menu: parts.header_menu,
+                                hidden: parts.hidden,
                                 vertical_offset: self.arrangement.vertical_offset(),
                                 top_band: self.arrangement.top_band(),
                             },
@@ -2477,6 +2750,7 @@ impl DocumentWindow {
                     parts.rolled.map(|r| (&self.piano_roll, r)),
                     parts.charted.map(|c| (&self.strip_chart, c)),
                     parts.drummed.map(|g| (&self.drum_grid, g)),
+                    parts.stepped.map(|p| (&self.step_editor, p)),
                     frames.bottom.map_or(0., |r| r.h),
                     &mut scope,
                     window,
@@ -2576,25 +2850,45 @@ impl Focusable for DocumentWindow {
 }
 
 impl DocumentWindow {
+    /// Which keys beside the global ones are live in this window: step
+    /// entry's while it is on, the Step Editor's while it has the keyboard
+    /// and no menu or popover of the window is open (most of them leave the
+    /// keyboard where it was). A field, a sheet and a prompt take the
+    /// keyboard from it.
+    pub(crate) fn key_place(&self, window: &Window, cx: &App) -> KeyPlace {
+        let s = self.app.read(cx);
+        let Some(d) = s.store.document(self.doc) else {
+            return KeyPlace::default();
+        };
+        let editor = match self.focused_pane(window) {
+            Some(EditPane::Detail(slot)) => d.step_showing_in(slot),
+            _ => false,
+        };
+        KeyPlace {
+            step_entry: d.step_entry_on(),
+            step_editor: editor && !self.popup_open(cx) && self.sheet_label().is_none(),
+        }
+    }
+
+    /// An open menu has the arrows.
+    fn menu_bar_open(&self) -> bool {
+        self.menu_bar
+            .as_ref()
+            .is_some_and(|m| m.open_menu().is_some())
+    }
+
     /// The root's key context: step entry on adds [`menus::STEP_CONTEXT`],
+    /// the Step Editor with the keyboard [`menus::STEP_EDITOR_CONTEXT`],
     /// "reserve number row" [`menus::RESERVE_CONTEXT`], a US keyboard
     /// layout [`menus::US_LAYOUT_CONTEXT`] (read each render; a layout
     /// change redraws the window), the Arrange window with the keyboard
     /// [`menus::ARRANGE_CONTEXT`].
     fn key_context(&self, window: &Window, cx: &App) -> String {
         let s = self.app.read(cx);
-        let step = s
-            .store
-            .document(self.doc)
-            .is_some_and(DocumentModel::step_entry_on);
+        let place = self.key_place(window, cx);
         let us = menus::us_layout(&s.keyboard_layout_id(cx));
-        // An open menu has the arrows.
-        let menu = self
-            .menu_bar
-            .as_ref()
-            .is_some_and(|m| m.open_menu().is_some());
-        let arrange = !menu && self.focused_pane(window) == Some(EditPane::Arrange);
-        menus::window_context(step, s.keys.reserve_number_row(&s.prefs), us, arrange)
+        let arrange = !self.menu_bar_open() && self.focused_pane(window) == Some(EditPane::Arrange);
+        menus::window_context(place, s.keys.reserve_number_row(&s.prefs), us, arrange)
     }
 
     /// The window's root: its key context, focus, key handlers and
@@ -2795,16 +3089,18 @@ impl DocumentWindow {
     /// dropped (no undo step, its note silenced) before its slot goes.
     fn editor_closing(&mut self, cx: &mut Context<Self>) {
         let doc = self.doc;
-        let (roll, chart, drum) = (
+        let (roll, chart, drum, steps) = (
             &mut self.piano_roll,
             &mut self.strip_chart,
             &mut self.drum_grid,
+            &mut self.step_editor,
         );
         self.app.update(cx, |s, cx| {
             s.store.with_document(doc, |d, _| {
                 DocumentWindow::roll_closing(roll, d);
                 DocumentWindow::charts_closing([chart], d);
                 DocumentWindow::drum_closing(drum, d);
+                DocumentWindow::step_closing(steps, d);
             });
             cx.notify();
         });
@@ -2823,7 +3119,7 @@ impl DocumentWindow {
         let doc = self.doc;
         let slot = DetailSlot::Window(id);
         let fallback = f32::from(window.viewport_size().height);
-        let (shown, model, front, status, list_after, listed, rolled, charted, drummed) = {
+        let (shown, model, front, status, list_after, listed, rolled, charted, drummed, stepped) = {
             let s = self.app.read(cx);
             let d = s.store.document(doc);
             let shown = d.and_then(|d| {
@@ -2832,6 +3128,7 @@ impl DocumentWindow {
                     w.detail.kind,
                     d.target_title(&w.detail.target),
                     crate::app_state::editor_window_title(d, id).unwrap_or_default(),
+                    d.has_pattern(),
                 ))
             });
             (
@@ -2862,6 +3159,8 @@ impl DocumentWindow {
                 }),
                 d.filter(|d| self.drum_grid.prepare(d))
                     .and_then(|d| DrumGridState::of(d, slot, s.transport(doc), Instant::now())),
+                d.filter(|d| self.step_editor.prepare(d))
+                    .and_then(|d| StepEditorState::of(d, slot, s.transport(doc), Instant::now())),
             )
         };
         match &rolled {
@@ -2880,6 +3179,7 @@ impl DocumentWindow {
         match &charted {
             Some(c) => {
                 self.strip_chart.follow(c);
+                self.chart_check_bend(ChartSlot::from(slot), cx);
                 if c.playing() {
                     window.request_animation_frame();
                 }
@@ -2895,6 +3195,15 @@ impl DocumentWindow {
             }
             None => self.drum_detach(window, cx),
         }
+        match &stepped {
+            Some(p) => {
+                self.step_follow(p, cx);
+                if p.playing() {
+                    window.request_animation_frame();
+                }
+            }
+            None => self.step_detach(window, cx),
+        }
         if let Some(after) = list_after {
             self.list_after(after, window, cx);
         }
@@ -2902,7 +3211,10 @@ impl DocumentWindow {
         self.sync_roll_focus(roll_mounted, window, cx);
         self.follow_focus(window, cx);
         self.follow_status(&status, window, cx);
-        if let Some((_, _, title)) = &shown
+        let offer = self
+            .read_model(cx, |d| d.pattern_offer().is_some())
+            .unwrap_or(false);
+        if let Some((_, _, title, _)) = &shown
             && *title != self.title
         {
             window.set_window_title(title);
@@ -2920,15 +3232,16 @@ impl DocumentWindow {
             .menu_bar
             .as_ref()
             .map(|b| b.render(&mut root.container(), window, cx));
-        let body = shown.map(|(kind, target, _)| {
+        let body = shown.map(|(kind, target, _, in_song)| {
             let mut scope = root.container();
-            let header = crate::editor_windows::header(id, kind, &target, &mut scope, cx);
+            let header = crate::editor_windows::header(id, kind, &target, in_song, &mut scope, cx);
             let editor = detail_pane::editor_area(
                 kind,
                 listed.as_ref().map(|l| (&self.list_editor, l)),
                 rolled.map(|r| (&self.piano_roll, r)),
                 charted.map(|c| (&self.strip_chart, c)),
                 drummed.map(|g| (&self.drum_grid, g)),
+                stepped.map(|p| (&self.step_editor, p)),
                 &mut scope,
                 window,
                 cx,
@@ -2949,7 +3262,7 @@ impl DocumentWindow {
             .children(menu_bar)
             .children(body)
             .when_some(status, |d, status| {
-                d.child(Self::status_line(status, &mut root.container(), cx))
+                d.child(Self::status_line(status, offer, &mut root.container(), cx))
             })
             .children(self.flash_overlay(&mut root.container()))
             .children(self.frame_probe())
@@ -2986,6 +3299,7 @@ impl Render for DocumentWindow {
             header_bars,
             picker,
             header_menu,
+            hidden,
             block_takes,
             selected,
             status,
@@ -3000,19 +3314,24 @@ impl Render for DocumentWindow {
             charted,
             controlled,
             drummed,
+            stepped,
             audio,
             banners,
         ) = {
             let mixer = self.audio_mixer_ref();
             let s = self.app.read(cx);
             let d = s.store.document(doc);
+            // The headers, one per track row of the canvas.
+            let lanes: Vec<LaneRow> = d
+                .map(|d| d.visible_lanes().cloned().collect())
+                .unwrap_or_default();
             (
                 s.title(doc).unwrap_or_default(),
                 s.is_dirty(doc),
                 d.and_then(|d| bar_state(s, doc, d, true)),
                 menus::menu_model(s.store.document(doc), s.keys.keymap()),
                 s.store.front().is_none_or(|f| f == doc),
-                d.map(|d| d.lanes().to_vec()).unwrap_or_default(),
+                lanes.clone(),
                 d.map(|d| self.track_headers.lane_headers(d))
                     .unwrap_or_default(),
                 d.map(HeaderInput::all).unwrap_or_default(),
@@ -3020,18 +3339,19 @@ impl Render for DocumentWindow {
                     let bars = crate::appearance::colour_bars();
                     match d.mixer() {
                         Some(m) => track_headers::lane_bars(
-                            d.lanes(),
+                            &lanes,
                             m.destinations(),
                             &m.snapshot().strips,
                             bars,
                         ),
                         // No mixer: no strip colours (Swift `laneColour`).
-                        None => vec![None; d.lanes().len()],
+                        None => vec![None; lanes.len()],
                     }
                 })
                 .unwrap_or_default(),
                 d.and_then(|d| self.track_headers.picker_rows(d)),
                 d.and_then(|d| self.track_headers.menu_entries(d)),
+                d.and_then(HiddenState::of),
                 d.and_then(|d| self.arrangement.block_takes(d)),
                 d.map(DocumentModel::selected_lanes).unwrap_or_default(),
                 d.and_then(|d| d.status().map(String::from)),
@@ -3092,6 +3412,9 @@ impl Render for DocumentWindow {
                 d.filter(|d| self.drum_grid.prepare(d)).and_then(|d| {
                     DrumGridState::of(d, DetailSlot::Pane, s.transport(doc), Instant::now())
                 }),
+                d.filter(|d| self.step_editor.prepare(d)).and_then(|d| {
+                    StepEditorState::of(d, DetailSlot::Pane, s.transport(doc), Instant::now())
+                }),
                 // The Audio Editor: the window's own document only.
                 d.filter(|d| self.audio_editor.prepare(d))
                     .map(|d| AudioEditorState::of(d, &mixer)),
@@ -3118,6 +3441,7 @@ impl Render for DocumentWindow {
             match chart {
                 Some(c) => {
                     self.chart_mut(slot).follow(c);
+                    self.chart_check_bend(slot, cx);
                     if c.playing() {
                         window.request_animation_frame();
                     }
@@ -3134,6 +3458,15 @@ impl Render for DocumentWindow {
             }
             None => self.drum_detach(window, cx),
         }
+        match &stepped {
+            Some(p) => {
+                self.step_follow(p, cx);
+                if p.playing() {
+                    window.request_animation_frame();
+                }
+            }
+            None => self.step_detach(window, cx),
+        }
         // The Audio Editor: a pane that left, or a main view switch,
         // drops its press; a press held is checked each frame.
         self.audio_detach(window, cx);
@@ -3141,6 +3474,20 @@ impl Render for DocumentWindow {
             self.audio_editor.make_boxes(window, cx);
             self.audio_editor.end_stale_box_edits(window, cx);
             self.audio_check_press(cx);
+        }
+        // A menu goes with its track, deleted or hidden.
+        self.arrangement.close_stale_menus(&lanes);
+        // Nothing is hidden any more: its list closes.
+        if hidden.is_none() {
+            self.track_headers.hidden_open = false;
+        }
+        // A header's or an automation lane's menu goes with its track, and
+        // is not back when an Undo brings the track.
+        if header_menu.is_none() {
+            self.track_headers.menu = None;
+        }
+        if lane_headers.menu.is_none() {
+            self.track_headers.lane_menu = None;
         }
         // The picker's track went: so does the picker.
         if picker.is_none() {
@@ -3208,6 +3555,9 @@ impl Render for DocumentWindow {
         if drummed.is_some() && !editor_shown {
             self.drum_hidden(window, cx);
         }
+        if stepped.is_some() && !editor_shown {
+            self.step_hidden(window, cx);
+        }
         if controlled.is_some() && frames.right.is_none() {
             self.chart_hidden(ChartSlot::Controllers, window, cx);
         }
@@ -3247,6 +3597,9 @@ impl Render for DocumentWindow {
         let popover = bar.as_ref().and_then(|b| b.record_popover.as_ref());
         self.follow_record_popover(&plan, popover, window, cx);
         self.follow_status(&status, window, cx);
+        let offer = self
+            .read_model(cx, |d| d.pattern_offer().is_some())
+            .unwrap_or(false);
         if title != self.title {
             window.set_window_title(&title);
             self.title = title;
@@ -3288,6 +3641,7 @@ impl Render for DocumentWindow {
                 bars: &header_bars,
                 picker,
                 header_menu,
+                hidden,
                 block_takes,
                 selected: &selected,
                 arranged,
@@ -3297,6 +3651,7 @@ impl Render for DocumentWindow {
                 charted,
                 controlled,
                 drummed,
+                stepped,
                 audio,
             },
             &mut root,
@@ -3327,7 +3682,7 @@ impl Render for DocumentWindow {
             .children(bars)
             .child(regions)
             .when_some(status, |d, status| {
-                d.child(Self::status_line(status, &mut root.container(), cx))
+                d.child(Self::status_line(status, offer, &mut root.container(), cx))
             })
             .children(self.flash_overlay(&mut root.container()))
             .children(self.frame_probe())
@@ -3416,6 +3771,7 @@ fn bar_state(
 ) -> Option<BarState> {
     Some(BarState {
         readout: s.readout(doc)?,
+        tapping: d.tapping(),
         can_play: s.can_play(doc),
         has_sequence: d.selected_seq().is_some(),
         looping: d.looping(),

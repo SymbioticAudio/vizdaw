@@ -17,6 +17,7 @@ use vizdaw_ffi::edit::EditCommand;
 use super::{ERASE_LABEL, PAINT_LABEL};
 use crate::document::DocumentModel;
 use crate::editor::{DetailSlot, GESTURE_OPEN, SlotStates};
+use crate::pattern_hits::PatternGround;
 use crate::select_modify::GestureOrigin;
 
 /// Extends a stroke to the pointer (the core's `drum_stroke_extend`; a
@@ -38,6 +39,8 @@ pub(super) struct DrumStroke {
     row: u64,
     /// The row's hits at the press.
     hits: Vec<DrumHitRow>,
+    /// Where the track takes no hit, as it was at the press.
+    ground: Option<PatternGround>,
     /// The serial of the gesture it opened (`None`: none yet).
     serial: Option<u64>,
 }
@@ -133,9 +136,11 @@ impl DocumentModel {
         ) else {
             return;
         };
+        let ground = self.pattern_ground(seq, l.lane);
         if let Some(g) = self.drum_grid_mut(slot) {
             g.stroke = Some(DrumStroke {
                 stroke,
+                ground,
                 seq,
                 lane: l.lane,
                 row: r.id,
@@ -176,7 +181,7 @@ impl DocumentModel {
         } else if !self.open_drum_stroke(&mut s) {
             return;
         }
-        let cmd = self.drum_command(&s);
+        let (cmd, _) = self.drum_command(&s);
         if let Some(g) = self.drum_grid_mut(slot) {
             g.stroke = Some(s);
         }
@@ -208,12 +213,22 @@ impl DocumentModel {
             return;
         };
         s.stroke = next;
-        let final_ = self.drum_command(&s);
+        let (final_, refused) = self.drum_command(&s);
+        self.drum_stroke_finish(&mut s, final_);
+        // Last: what the pattern under it refused stands in the status.
+        if let Some(region) = refused {
+            self.refuse_in_pattern(s.seq, s.lane, region);
+        }
+    }
+
+    /// Ends stroke `s` with `final_`, or without a step when it changes
+    /// nothing.
+    fn drum_stroke_finish(&mut self, s: &mut DrumStroke, final_: Option<EditCommand>) {
         if s.serial.is_some() {
-            if !self.drum_owns(&s) {
+            if !self.drum_owns(s) {
                 return;
             }
-        } else if final_.is_none() || !self.open_drum_stroke(&mut s) {
+        } else if final_.is_none() || !self.open_drum_stroke(s) {
             return;
         }
         match final_ {
@@ -270,22 +285,33 @@ impl DocumentModel {
     }
 
     /// The stroke's command, aimed at the row it was pressed on by ID,
-    /// never the row now at its index (Review Focus 2).
-    fn drum_command(&self, s: &DrumStroke) -> Option<EditCommand> {
-        drum_stroke_command(
-            s.stroke.clone(),
-            s.seq,
-            s.lane,
-            s.row,
-            self.drum_settings().row(),
-        )
-        .ok()
-        .flatten()
+    /// never the row now at its index (Review Focus 2). Hits that would
+    /// land in a pattern are left out; with them comes that pattern, as
+    /// does an eraser's that met nothing else.
+    fn drum_command(&self, s: &DrumStroke) -> (Option<EditCommand>, Option<u64>) {
+        let mut stroke = s.stroke.clone();
+        let mut refused = None;
+        if let Some(ground) = &s.ground {
+            if !stroke.erase {
+                stroke.hits.retain(|h| {
+                    let region = ground.refusing(h.tick);
+                    refused = refused.or(region);
+                    region.is_none()
+                });
+            } else if stroke.erased.is_empty() {
+                refused = ground.refusing(stroke.anchor);
+            }
+        }
+        let cmd = drum_stroke_command(stroke, s.seq, s.lane, s.row, self.drum_settings().row());
+        (cmd.ok().flatten(), refused)
     }
 
     /// Opens the stroke's gesture on its track (`M/DrumGridModel.swift:
     /// 258-270`); a refusal while another drag is open says so.
     fn open_drum_stroke(&mut self, s: &mut DrumStroke) -> bool {
+        if self.refuse_locked(&[(s.seq, s.lane)]) {
+            return false;
+        }
         let label = if s.stroke.erase {
             ERASE_LABEL
         } else {

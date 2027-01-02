@@ -7,7 +7,7 @@ mod support;
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
-use support::{FakeSession, block_row, editor_fake};
+use support::{FakeSession, block_row, editor_fake, lane_row};
 use vizdaw_app::DocumentModel;
 use vizdaw_app::arrangement::{
     ArrangementFrame, ArrangementHit, BlockDrag, BlockDragState, Carries, Geometry, MachineEvent,
@@ -1001,4 +1001,36 @@ fn what_a_drag_carries_picks_its_command() {
             },
         })
     );
+}
+
+/// With track 2 of 4 hidden, one row down from track 1 is track 3.
+#[test]
+fn a_drag_down_one_row_lands_on_track_3() {
+    let f = editor_fake();
+    let mut hidden = lane_row(41, "Two", false);
+    hidden.hidden = true;
+    f.set_lanes(
+        3,
+        vec![
+            lane_row(31, "Chords", false),
+            hidden,
+            lane_row(43, "Three", false),
+            lane_row(44, "Four", false),
+        ],
+    );
+    let f = Arc::new(f);
+    let mut m = DocumentModel::new(f.clone()).unwrap();
+    let mut v = Canvas::new();
+    let row = v.frame.geometry.row_top(1);
+    v.down(&mut m, p(10., 10.), NONE);
+    v.drag(&mut m, p(10., row + 10.), NONE);
+    v.up(&mut m, p(10., row + 10.), NONE);
+    let last = f.gesture_edits().last().cloned();
+    let Some(EditCommand::Event {
+        edit: EventEdit::Move { to_lane, .. },
+    }) = last
+    else {
+        panic!("expected a move, got {last:?}");
+    };
+    assert_eq!(to_lane, Some(LaneRef { seq: 3, lane: 43 }));
 }

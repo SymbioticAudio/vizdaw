@@ -154,6 +154,10 @@ impl DocumentModel {
             }
             let other = self.gesture().is_some();
             let lane = press.region.lane;
+            if self.refuse_locked(&[lane]) {
+                press.dropped = true;
+                return None;
+            }
             if !self.begin_gesture(press.handle.label(), vec![lane]) {
                 if other {
                     self.say(GESTURE_OPEN.into());

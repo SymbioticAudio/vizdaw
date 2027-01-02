@@ -80,9 +80,8 @@ use vizdaw_app::mixer::meters::{METER_PERIOD, POLL_INTERVAL};
 use vizdaw_app::mixer::{
     AutomationModes, BrowserTarget, GroupLabels, InstrumentChoice, InstrumentMenu,
     InstrumentMenuItem, InstrumentRow, LOUDNESS_HELP, Loudness, MeterLevel, MidiControl,
-    MidiStripLabels, MidiStripMath, MixerColumn, MixerModel, MixerPlacement,
-    NO_TRACK_THROUGH_STRIP, SendLabels, SlotLabels, SlotMenuItem, SlotPlace, SlotState,
-    StripPalette, VcaStripLabels, midi_fx_key,
+    MidiStripLabels, MidiStripMath, MixerColumn, MixerModel, MixerPlacement, SendLabels,
+    SlotLabels, SlotMenuItem, SlotPlace, SlotState, StripPalette, VcaStripLabels, midi_fx_key,
 };
 use vizdaw_app::plugin_browser::SEARCH;
 use vizdaw_app::theme::{PanelBands, Theme, TypeScale};
@@ -413,6 +412,10 @@ struct PointerMenu {
     double: Option<Subject>,
 }
 
+/// A hidden strip a surface leads to, and the first strip shown then
+/// ([`MixerView::led`]): each with its place among the audio strips.
+type Led = ((u64, usize), Option<(u64, usize)>);
+
 /// One placement of a document's mixer: its scroll, its typed boxes, its
 /// open menu, plug-in browser and rename field.
 pub struct MixerView {
@@ -422,6 +425,10 @@ pub struct MixerView {
     /// The first audio strip last told to the document (outer `None`:
     /// never told).
     reported: Option<Option<(u64, usize)>>,
+    /// A surface asked for a hidden strip: that strip and its place, and
+    /// the first strip shown in its stead. It counts as the first until
+    /// the strips scroll.
+    led: Option<Led>,
     /// A hand scroll (wheel or `scroll_to`) since the last draw: it wins
     /// over a surface's request that frame.
     hand: bool,
@@ -433,6 +440,8 @@ pub struct MixerView {
     pub(crate) menu: Option<(u64, StripMenu)>,
     /// The open destination menu's rows, read as it opened.
     pub(crate) dest_rows: Option<DestMenu>,
+    /// The track the open input or MIDI effect menu acts on.
+    pub(crate) menu_lane: Option<u64>,
     /// The open submenus of the open menu: each depth's row.
     submenu: Vec<usize>,
     insert_drag: Option<InsertDrag>,
@@ -545,12 +554,14 @@ impl MixerView {
             mixer,
             scroll: (0., 0.),
             reported: None,
+            led: None,
             hand: false,
             room: (0., 0.),
             area: Rc::default(),
             boxes: HashMap::new(),
             menu: None,
             dest_rows: None,
+            menu_lane: None,
             submenu: vec![],
             insert_drag: None,
             fx_drag: None,
@@ -903,6 +914,18 @@ impl MixerView {
         cx.notify();
     }
 
+    /// Opens a MIDI effect menu of track `lane`'s.
+    pub(crate) fn open_fx_menu(
+        &mut self,
+        key: u64,
+        which: StripMenu,
+        lane: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_menu(key, which, cx);
+        self.menu_lane = Some(lane);
+    }
+
     /// A key's Assign to VCA (`remove` false) or Remove from VCA: the VCA
     /// picker under the first selected strip's name. False (nothing
     /// opened) with no selected strip here, or, for Remove, with no VCA
@@ -961,6 +984,20 @@ impl MixerView {
         if let Some(subject) = double {
             plugin_windows::show_later(self.mixer.doc, subject, cx);
         }
+    }
+
+    /// Whether there is something [`Self::escape`] closes.
+    pub(crate) fn popup_open(&self, cx: &App) -> bool {
+        if self.menu.is_some() || self.bar_menu.is_some() || self.browser.is_some() {
+            return true;
+        }
+        let picker = self.fx_picker.as_ref().map(|(slot, _)| *slot);
+        let p = self.mixer.placement;
+        let shown = self.mixer.read(cx, |_, d| {
+            let s = d.input_fx().settings();
+            s.is_some_and(|s| s.placement == p || Some(s) == picker)
+        });
+        shown.unwrap_or(false)
     }
 
     /// Escape: each press closes one thing of this placement and answers
@@ -1300,9 +1337,14 @@ impl MixerView {
             return;
         };
         cx.notify();
+        let p = self.mixer.placement;
         if let Some(to) = d.over.filter(|to| *to != d.from) {
-            self.mixer
-                .with(cx, |m, doc| m.move_insert(doc, d.slot, d.strip, to));
+            self.mixer.with(cx, |m, doc| {
+                // Not when its channel hid since the last draw.
+                if !m.hides_strip(d.strip, p) {
+                    m.move_insert(doc, d.slot, d.strip, to);
+                }
+            });
         }
     }
 
@@ -1374,8 +1416,13 @@ impl MixerView {
         let Some(to) = d.over.filter(|to| *to != d.from) else {
             return;
         };
-        self.mixer.with(cx, |_, doc| {
-            if committed_chain(doc, d.lane).as_ref() == Some(&d.chain) {
+        let p = self.mixer.placement;
+        self.mixer.with(cx, |m, doc| {
+            // Not when its channel hid since the last draw.
+            let key = StripMenu::MidiFx.column(d.key);
+            let shown =
+                p == MixerPlacement::Strip || m.columns().iter().any(|c| column_key(c) == key);
+            if shown && committed_chain(doc, d.lane).as_ref() == Some(&d.chain) {
                 doc.midi_fx_reorder(d.lane, d.from, to);
             }
         });
@@ -1635,7 +1682,7 @@ struct Gathered {
     /// The column whose control this placement's press holds.
     pressed: Option<ColumnKey>,
     /// The first audio strip (not master) in view, and its place among the
-    /// audio strips; none in the left pane.
+    /// audio strips, hidden ones counted; none in the left pane.
     first_audio: Option<(u64, usize)>,
 }
 
@@ -1679,8 +1726,18 @@ fn focused_column<'a>(m: &'a MixerModel, d: &'a DocumentModel) -> Vec<Column<'a>
     }
 }
 
-/// The left edge of strip `strip`'s column, in the strips' content.
+fn column_key(c: &MixerColumn<'_>) -> ColumnKey {
+    match c {
+        MixerColumn::Audio(s) => ColumnKey::Strip(s.id),
+        MixerColumn::Midi(d) => ColumnKey::Dest(d.id),
+        MixerColumn::Vca(v) => ColumnKey::Vca(v.id),
+    }
+}
+
+/// The left edge of strip `strip`'s column, in the strips' content; a
+/// hidden one's is the next strip's shown.
 fn column_left(m: &MixerModel, strip: u64) -> Option<f64> {
+    let strip = m.stand_in(strip)?;
     let cols = m.columns();
     let index = cols
         .iter()
@@ -1714,13 +1771,14 @@ fn gather(
         .map(|c| match c {
             Column::Mixer(MixerColumn::Audio(s)) => rows_of(
                 s,
-                m.can_arm(d, s),
+                m.input_lane(d, s).is_some(),
                 m.shows_midi_fx(s)
                     .then(|| m.midi_fx_lane(d, s, p).map_or(0, |l| l.input_fx.len())),
             ),
             Column::Mixer(MixerColumn::Vca(_)) => vca_rows(),
             Column::Mixer(MixerColumn::Midi(x)) => {
-                midi_rows(m.midi_lane(d, x.id, p).map_or(0, |l| l.input_fx.len()))
+                let lane = m.midi_strip_fx_target(d, x.id, p);
+                midi_rows(lane.map_or(0, |l| l.input_fx.len()))
             }
             Column::Track { lane, .. } => midi_rows(lane.input_fx.len()),
         })
@@ -1759,26 +1817,24 @@ fn gather(
         })
         .or_else(|| m.midi_pressed(p).map(|(dest, _)| ColumnKey::Dest(dest)));
     let key_of = |c: &Column<'_>| match c {
-        Column::Mixer(MixerColumn::Audio(s)) => ColumnKey::Strip(s.id),
-        Column::Mixer(MixerColumn::Vca(v)) => ColumnKey::Vca(v.id),
-        Column::Mixer(MixerColumn::Midi(x)) => ColumnKey::Dest(x.id),
+        Column::Mixer(c) => column_key(c),
         Column::Track { dest: Some(x), .. } => ColumnKey::Dest(x.id),
         Column::Track { lane, dest: None } => ColumnKey::Track(lane.id),
     };
     let mut strips = vec![];
     let mut first_audio = None;
-    let mut audio_seen = 0;
     for (index, c) in all.iter().enumerate() {
         let left = PADDING + StripGrid::x(index, divider_before);
         let in_view = left + StripLayout::WIDTH > scroll.0 && left < scroll.0 + view.0;
         if let Column::Mixer(MixerColumn::Audio(s)) = c
             && p != MixerPlacement::Strip
             && divider_before != Some(index)
+            && first_audio.is_none()
+            && left + StripLayout::WIDTH / 2. >= scroll.0
+            && in_view
         {
-            if first_audio.is_none() && left + StripLayout::WIDTH / 2. >= scroll.0 && in_view {
-                first_audio = Some((s.id, audio_seen));
-            }
-            audio_seen += 1;
+            let at = m.strips().position(|x| x.id == s.id);
+            first_audio = Some((s.id, at.unwrap_or(0)));
         }
         // A column whose control the mouse holds is drawn wherever it is,
         // so a scroll does not end the drag.
@@ -1845,7 +1901,8 @@ fn audio_parts(
     let level = NumberBinding::level(mixer, m, s.id)?;
     let mute = Toggle::mute(m, s.id)?;
     let lane = m.input_lane(d, s);
-    let armable = lane.is_some();
+    // R works on a hidden track too: arming it shows it.
+    let arms = m.arm_lane(d, s);
     let monitor = lane.map_or(MonitorModeRow::Off, |l| l.monitor);
     let output = (!master).then(|| {
         let mut choices = vec![("Master".to_owned(), None)];
@@ -1914,10 +1971,10 @@ fn audio_parts(
         solo: if master { None } else { Toggle::solo(m, s.id) },
         arm: Toggle {
             letter: "R",
-            on: lane.is_some_and(|l| l.arm),
+            on: arms.is_some_and(|l| l.arm),
             colour: t.state_record,
             label: format!("Record arm {}", s.name),
-            enabled: armable,
+            enabled: arms.is_some(),
             touched: false,
         },
         monitor: Toggle {
@@ -1929,7 +1986,7 @@ fn audio_parts(
                 t.state_play
             },
             label: format!("Input monitor {}", s.name),
-            enabled: armable,
+            enabled: lane.is_some(),
             touched: false,
         },
         input: lane.map(|l| input_parts(d, l)),
@@ -1941,11 +1998,10 @@ fn audio_parts(
         offset,
         midi_fx: m.shows_midi_fx(s).then(|| crate::midi_fx::Fx {
             lane: m
-                .midi_fx_lane(d, s, mixer.placement)
+                .midi_fx_target(d, s, mixer.placement)
                 .map(|l| FxLane::of(d, l)),
             key: s.id,
             name: s.name.clone(),
-            empty_help: NO_TRACK_THROUGH_STRIP,
         }),
     })
 }
@@ -2140,10 +2196,13 @@ fn midi_parts(
         activity: dest.map_or(0., |dest| m.midi_activity(dest)),
         selected,
         midi_fx: crate::midi_fx::Fx {
-            lane: lane.map(|l| FxLane::of(d, l)),
+            lane: match dest.filter(|_| mixer.placement != MixerPlacement::Strip) {
+                Some(dest) => m.midi_strip_fx_target(d, dest, mixer.placement),
+                None => lane.ok_or(MidiStripLabels::NO_TRACK_HELP),
+            }
+            .map(|l| FxLane::of(d, l)),
             key: midi_fx_key(dest, lane.map_or(0, |l| l.id)),
             name: name.clone(),
-            empty_help: MidiStripLabels::NO_TRACK_HELP,
         },
         dest_menu: lane
             .filter(|_| mixer.placement == MixerPlacement::Strip)
@@ -2368,6 +2427,7 @@ fn strips_in(
     // before this frame's hand scroll counts: a hand scroll wins, and the
     // report below goes out once, from this draw.
     let hand = view.update(cx, |v, _| std::mem::take(&mut v.hand));
+    let mut led_to = None;
     if mixer.placement != MixerPlacement::Strip {
         let (p, doc) = (mixer.placement, mixer.doc);
         let asked = mixer.app.update(cx, |s, _| {
@@ -2380,6 +2440,7 @@ fn strips_in(
             && let Some(left) = mixer.read(cx, |m, _| column_left(m, x)).flatten()
         {
             scroll.0 = (left - PADDING).max(0.);
+            led_to = Some(x);
         }
     }
     area.set(bounds);
@@ -2392,17 +2453,29 @@ fn strips_in(
     };
     // The core hears the first strip in view when it (or its place) changes.
     if mixer.placement != MixerPlacement::Strip {
-        let first = view.read(cx).reported;
-        if first != Some(g.first_audio) {
-            view.update(cx, |v, _| v.reported = Some(g.first_audio));
+        // A surface that asked for a hidden strip stays at it, though the
+        // next strip shown stands there: it keeps every channel.
+        let hidden = led_to.and_then(|x| {
+            mixer
+                .read(cx, |m, _| {
+                    let at = m.strips().position(|s| s.id == x)?;
+                    m.hides_strip(x, mixer.placement).then_some((x, at))
+                })
+                .flatten()
+        });
+        let first = view.update(cx, |v, _| {
+            if led_to.is_some() {
+                v.led = hidden.map(|h| (h, g.first_audio));
+            }
+            v.led = v.led.filter(|(_, stands)| *stands == g.first_audio);
+            v.led.map(|(h, _)| h).or(g.first_audio)
+        });
+        if view.read(cx).reported != Some(first) {
+            view.update(cx, |v, _| v.reported = Some(first));
             let (p, doc) = (mixer.placement, mixer.doc);
             mixer.app.update(cx, |s, _| {
                 s.store.with_document(doc, |d, _| {
-                    d.set_mixer_shown_at(
-                        p,
-                        g.first_audio.map(|f| f.0),
-                        g.first_audio.map_or(0, |f| f.1),
-                    );
+                    d.set_mixer_shown_at(p, first.map(|f| f.0), first.map_or(0, |f| f.1));
                 })
             });
         }
@@ -2413,6 +2486,7 @@ fn strips_in(
         .fx_drag
         .as_ref()
         .and_then(|f| mixer.read(cx, |_, d| committed_chain(d, f.lane)).flatten());
+    let fx_settings = mixer.read(cx, |_, d| d.input_fx().settings()).flatten();
     let weak = view.downgrade();
     // The shown sequence, for the destination menu's owner.
     let shown_seq = mixer.read(cx, |_, d| d.selected_seq()).flatten();
@@ -2472,6 +2546,28 @@ fn strips_in(
             v.menu = None;
             v.submenu.clear();
         }
+        // An input or MIDI effect menu belongs to the track it opened on:
+        // one left open when that hid (the strip stays for another track's
+        // sake) would come back with it.
+        // (A strip scrolled out of view is not among these.)
+        let owner = v.menu.and_then(|(key, which)| {
+            let fx = matches!(which, StripMenu::MidiFx | StripMenu::MidiFxSlot(_));
+            g.strips.iter().find_map(|c| match c {
+                ColumnParts::Audio(s) if which == StripMenu::Input && s.id == key => {
+                    Some(s.input.as_ref().map(|i| i.lane.id))
+                }
+                ColumnParts::Audio(s) if fx => {
+                    let section = s.midi_fx.as_ref().filter(|f| f.key == key);
+                    section.map(|f| f.lane_id())
+                }
+                ColumnParts::Midi(x) if fx && x.midi_fx.key == key => Some(x.midi_fx.lane_id()),
+                _ => None,
+            })
+        });
+        if owner.is_some_and(|lane| lane != v.menu_lane) {
+            v.menu = None;
+            v.submenu.clear();
+        }
         // The destination menu belongs to the track it opened on: once the
         // strip shows another track (or sequence), it closes.
         if let Some((key, StripMenu::MidiDest)) = v.menu {
@@ -2502,6 +2598,29 @@ fn strips_in(
         {
             v.insert_drag = None;
         }
+        // The strip of an open MIDI FX settings popover hid: the popover
+        // closes, a slider still held in it as its release does; unsent
+        // when an Undo or Redo hid it, or the steps to redo would go.
+        if fx_settings.is_some_and(|s| {
+            s.placement == v.mixer.placement
+                && s.placement != MixerPlacement::Strip
+                && !g.keys.contains(&StripMenu::MidiFx.column(s.strip))
+        }) {
+            v.fx_slider = None;
+            v.fx_picker = None;
+            let gone = v.mixer.clone();
+            cx.defer(move |cx| {
+                gone.with(cx, |_, d| {
+                    // Still the same popover.
+                    if d.input_fx().settings() == fx_settings {
+                        if d.can_redo() {
+                            d.midi_fx_drop_draft();
+                        }
+                        d.midi_fx_close_settings();
+                    }
+                });
+            });
+        }
         // A dragged effect's strip went, or its track's chain changed (an
         // Undo, the Co-Producer): the drag ends.
         // The shared strip may show another track under the same key.
@@ -2511,7 +2630,7 @@ fn strips_in(
                 ColumnParts::Audio(s) => s.midi_fx.as_ref().filter(|f| f.key == d.key),
                 _ => None,
             });
-            shown.is_some_and(|f| f.lane.as_ref().map(|l| l.id) != Some(d.lane))
+            shown.is_some_and(|f| f.lane_id() != Some(d.lane))
         };
         if v.fx_drag.as_ref().is_some_and(|d| {
             !g.keys.contains(&StripMenu::MidiFx.column(d.key))
@@ -4142,6 +4261,7 @@ fn input_row(
         let opening = w
             .update(cx, |v, cx| {
                 v.toggle_menu(strip, StripMenu::Input, cx);
+                v.menu_lane = Some(lane);
                 v.menu.is_some()
             })
             .unwrap_or(false);

@@ -123,6 +123,8 @@ impl MediaPoolWindow {
                         s.store.focus_document(doc, token);
                         cx.notify();
                     });
+                } else {
+                    crate::press_time::all_up(cx);
                 }
             }),
         ];
@@ -574,6 +576,7 @@ impl Render for MediaPoolWindow {
             .track_focus(&self.focus)
             .key_context(MEDIA_POOL_CONTEXT)
             .on_action(|_: &CloseWindow, window, _| window.remove_window())
+            .on_key_up(|e, _, cx| crate::press_time::up(e, cx))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 this.delete_key(e, window, cx);
             }));

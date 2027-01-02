@@ -11,11 +11,15 @@ use crate::event::{Event, EventBody, FadeShape, LoopCount};
 use crate::groups::{heard_db, vca_muted, vca_offset_db};
 use crate::ids::{DestId, EventId, LaneId, OutputPathId, PluginInstanceId, SeqId, StripId, VcaId};
 use crate::lane::{FxActsOn, InputChannels, Lane, LaneInput, MonitorMode, QuantizeSpec};
+use crate::looper::{LoopRow, LoopSet, LoopStopAt, LoopUnit};
 use crate::mixer::{AuxSend, GAIN_FLOOR_DB, Output, ParamId, PluginSlot, Strip, StripKind, Swatch};
+use crate::pattern::{Step, StepPattern, StepRow};
+use crate::query::length::{Lengths, fill_stop};
 use crate::sequence::{Marker, Sequence};
 use crate::shape::SegmentShape;
 use crate::tempo::TempoPoint;
 use crate::time::{PPQ, Tick};
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One thing a change does.
@@ -98,6 +102,7 @@ fn count(n: usize, one: &str, many: &str) -> String {
 #[derive(Default)]
 struct Held {
     regions: usize,
+    /// Notes, the hits of patterns included.
     notes: usize,
     /// Controller points, program changes included (as
     /// [`changed_controllers`] counts them).
@@ -145,7 +150,10 @@ fn held(l: &Lane) -> Held {
         match e.body {
             // MIDI regions count as regions (MIDI regions Task 17): "2
             // regions, 14 notes".
-            EventBody::AudioRegion { .. } | EventBody::MidiRegion { .. } => h.regions += 1,
+            EventBody::AudioRegion { .. } | EventBody::MidiRegion { .. } => {
+                h.regions += 1;
+                h.notes += hits_of(e);
+            }
             EventBody::Note { .. } => h.notes += 1,
             EventBody::Automation { .. } => {}
             EventBody::Reference { .. } => h.references += 1,
@@ -154,6 +162,37 @@ fn held(l: &Lane) -> Held {
         }
     }
     h
+}
+
+/// What a track's item says when its lock is taken off.
+pub const UNLOCKED: &str = "unlocked";
+
+/// How many notes one pass of region `e`'s pattern plays, muted rows
+/// counted; 0 for an event without one.
+fn hits_of(e: &Event) -> usize {
+    let hits = e.pattern().zip(midi_window(e));
+    hits.map_or(0, |(p, (_, length))| {
+        usize::try_from(p.hit_count(length)).unwrap_or(usize::MAX)
+    })
+}
+
+/// The hits, before and after, of the patterns that are as long in both:
+/// what changed in them has its own words ([`changed_pattern`]). One that
+/// was trimmed or split is counted like any region.
+fn kept_hits(old: &Lane, new: &Lane) -> (usize, usize) {
+    let now = regions_of(new);
+    let mut sum = (0, 0);
+    for (id, o) in regions_of(old) {
+        if let Some(e) = now.get(&id)
+            && o.pattern().is_some()
+            && e.pattern().is_some()
+            && midi_window(o).map(|w| w.1) == midi_window(e).map(|w| w.1)
+        {
+            sum.0 += hits_of(o);
+            sum.1 += hits_of(e);
+        }
+    }
+    sum
 }
 
 fn track(i: usize, name: &str) -> String {
@@ -250,7 +289,8 @@ fn midi_window(e: &Event) -> Option<(Tick, Tick)> {
 /// one's, and every event the gone one owned is now the kept one's. A
 /// gone region that owned nothing counts only when the kept region's
 /// window changed (an empty region deleted inside an unchanged one is a
-/// delete). Cheap when no MIDI region is gone.
+/// delete). A pattern neither joins nor is joined: it owns no events, but
+/// it is not empty. Cheap when no MIDI region is gone.
 fn joins<'a>(old: &'a Lane, new: &Lane) -> BTreeMap<EventId, Vec<&'a Event>> {
     let mut out: BTreeMap<EventId, Vec<&'a Event>> = BTreeMap::new();
     let after: BTreeMap<EventId, &Event> = new
@@ -266,7 +306,8 @@ fn joins<'a>(old: &'a Lane, new: &Lane) -> BTreeMap<EventId, Vec<&'a Event>> {
         let gone: Vec<&Event> = take
             .events
             .values()
-            .filter(|x| midi_window(x).is_some() && !after.contains_key(&x.id))
+            .filter(|x| midi_window(x).is_some() && x.pattern().is_none())
+            .filter(|x| !after.contains_key(&x.id))
             .collect();
         if gone.is_empty() {
             continue;
@@ -275,7 +316,7 @@ fn joins<'a>(old: &'a Lane, new: &Lane) -> BTreeMap<EventId, Vec<&'a Event>> {
         let kept: BTreeMap<EventId, (&Event, &Event)> = take
             .events
             .values()
-            .filter(|y| midi_window(y).is_some())
+            .filter(|y| midi_window(y).is_some() && y.pattern().is_none())
             .filter_map(|y| after.get(&y.id).map(|now| (y.id, (y, *now))))
             .collect();
         for x in gone {
@@ -488,6 +529,15 @@ fn changed_regions(
                 docs.0,
                 joins.get(id).map_or(&[][..], Vec::as_slice),
             ));
+            match (o.pattern(), e.pattern()) {
+                (Some(a), Some(b)) => {
+                    let changes = changed_pattern(a, b).into_iter();
+                    parts.extend(changes.map(|c| format!("{label}: {c}")));
+                }
+                (Some(_), None) => parts.push(format!("{label} converted to notes")),
+                (None, Some(_)) => parts.push(format!("{label} made a pattern")),
+                (None, None) => {}
+            }
             continue;
         }
         let (Some(a), Some(b)) = (region_fields(o), region_fields(e)) else {
@@ -656,6 +706,230 @@ fn changed_midi_region(
         parts.push(format!("{label} moved to {}", position(seq, s1)));
     }
     parts
+}
+
+/// What happened to a row's steps, each compared with the one in its
+/// place: "2 steps on, 1 off, 1 quieter". Each step counts once, also one
+/// that changed twice ("1 quieter with more repeats"). The composer's yes
+/// rests on it.
+fn changed_steps(old: &[Step], new: &[Step]) -> Option<String> {
+    const KINDS: [&str; 10] = [
+        "on",
+        "off",
+        "louder",
+        "quieter",
+        "louder with more repeats",
+        "louder with fewer repeats",
+        "quieter with more repeats",
+        "quieter with fewer repeats",
+        "with more repeats",
+        "with fewer repeats",
+    ];
+    let kind = |a: &Step, b: &Step| match (a.velocity, b.velocity) {
+        (0, 0) => None,
+        (0, _) => Some("on"),
+        (_, 0) => Some("off"),
+        (v, w) => match (w.cmp(&v), b.repeats.cmp(&a.repeats)) {
+            (Ordering::Equal, Ordering::Equal) => None,
+            (Ordering::Greater, Ordering::Equal) => Some("louder"),
+            (Ordering::Less, Ordering::Equal) => Some("quieter"),
+            (Ordering::Greater, Ordering::Greater) => Some("louder with more repeats"),
+            (Ordering::Greater, Ordering::Less) => Some("louder with fewer repeats"),
+            (Ordering::Less, Ordering::Greater) => Some("quieter with more repeats"),
+            (Ordering::Less, Ordering::Less) => Some("quieter with fewer repeats"),
+            (Ordering::Equal, Ordering::Greater) => Some("with more repeats"),
+            (Ordering::Equal, Ordering::Less) => Some("with fewer repeats"),
+        },
+    };
+    let changed: Vec<&str> = old
+        .iter()
+        .zip(new)
+        .filter_map(|(a, b)| kind(a, b))
+        .collect();
+    let mut parts = Vec::new();
+    for word in KINDS {
+        let n = changed.iter().filter(|w| **w == word).count();
+        if n == 0 {
+            continue;
+        }
+        if parts.is_empty() {
+            parts.push(format!("{} {word}", count(n, "step", "steps")));
+        } else {
+            parts.push(format!("{n} {word}"));
+        }
+    }
+    let silent = old.iter().zip(new).filter(|(a, b)| a != b).count();
+    if parts.is_empty() && silent > 0 {
+        parts.push(format!(
+            "{} changed",
+            count(silent, "silent step", "silent steps")
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+/// How the list names row `r` of `p`, as a subject ("Row Kick") and in a
+/// sentence ("Kick"). Where another row has its name, both say its place
+/// too: "Row 2, Kick", "row 2, Kick".
+fn row_names(p: &StepPattern, r: &StepRow) -> (String, String) {
+    let name = shown_name(&r.name);
+    let mut same = p.rows.iter().filter(|x| shown_name(&x.name) == name);
+    if same.nth(1).is_none() {
+        return (format!("Row {name}"), name);
+    }
+    let at = p.rows.iter().position(|x| x.id == r.id).unwrap_or(0) + 1;
+    (format!("Row {at}, {name}"), format!("row {at}, {name}"))
+}
+
+/// What changed between two versions of a pattern (step sequencer Task 6):
+/// its rows, each by its name, their order, and the swing. A row that was
+/// there is told from one of the same name by the place it had.
+fn changed_pattern(old: &StepPattern, new: &StepPattern) -> Vec<String> {
+    let mut parts = Vec::new();
+    let kept = |r: &StepRow, p: &StepPattern| p.rows.iter().any(|x| x.id == r.id);
+    for r in &new.rows {
+        let Some(o) = old.rows.iter().find(|o| o.id == r.id) else {
+            parts.push(format!("{} added", row_names(new, r).0));
+            continue;
+        };
+        let was = row_names(old, o).0;
+        let (row, name) = if o.name == r.name {
+            row_names(old, o)
+        } else {
+            row_names(new, r)
+        };
+        let subject = if name == shown_name(&r.name) {
+            &name
+        } else {
+            &row
+        };
+        if o.name != r.name {
+            parts.push(format!("{was} {}", renamed(&r.name)));
+        }
+        if o.note != r.note {
+            parts.push(format!(
+                "{subject} plays {}, not {}",
+                crate::command::event::note_name(r.note),
+                crate::command::event::note_name(o.note)
+            ));
+        }
+        if (o.steps.len(), o.size) != (r.steps.len(), r.size) {
+            let cut = o.steps.iter().skip(r.steps.len());
+            let lost = match cut.filter(|s| s.velocity > 0).count() {
+                0 => String::new(),
+                n => format!(", losing {n} that were on"),
+            };
+            parts.push(format!(
+                "{subject} is now {} of {}{lost}",
+                count(r.steps.len(), "step", "steps"),
+                r.size.label()
+            ));
+        }
+        if let Some(steps) = changed_steps(&o.steps, &r.steps) {
+            parts.push(format!("{steps} in {name}"));
+        }
+        if o.hit_len != r.hit_len {
+            parts.push(format!("{subject} hits are now {} % long", r.hit_len));
+        }
+        if o.mute != r.mute {
+            let mute = if r.mute { "muted" } else { "unmuted" };
+            parts.push(format!("{row} {mute}"));
+        }
+    }
+    for o in old.rows.iter().filter(|o| !kept(o, new)) {
+        parts.push(format!("{} removed", row_names(old, o).0));
+    }
+    let was = old.rows.iter().filter(|o| kept(o, new)).map(|o| o.id);
+    let now = new.rows.iter().filter(|r| kept(r, old)).map(|r| r.id);
+    if !was.eq(now) {
+        parts.push("Rows in a new order".into());
+    }
+    if old.swing != new.swing {
+        parts.push(format!("Swing is now {}", new.swing));
+    }
+    parts
+}
+
+/// The MIDI regions new in `new`, which a move or a split did not make
+/// (they have words of their own): one is named, with its place; for more
+/// the count says it. Then each loop "until next region" that stops
+/// elsewhere for a new one.
+fn new_regions(
+    docs: (&Document, &Document),
+    seq: &Sequence,
+    old: &Lane,
+    new: &Lane,
+) -> Vec<String> {
+    let (was, now) = (regions_of(old), regions_of(new));
+    // Where each region kept in its place ends now, and where it ended: a
+    // split's second piece goes from the one to the other.
+    let cut: BTreeSet<(Tick, Tick)> = was
+        .iter()
+        .filter_map(|(id, o)| {
+            let ((s0, l0), (s1, l1)) = midi_window(o).zip(midi_window(now.get(id)?))?;
+            (s0 == s1 && l0 != l1).then_some((s1 + l1, s0 + l0))
+        })
+        .collect();
+    let split = |y: &Event| midi_window(y).is_some_and(|(s, l)| cut.contains(&(s, s + l)));
+    let made: Vec<&&Event> = now
+        .values()
+        .filter(|e| {
+            midi_window(e).is_some()
+                && !was.contains_key(&e.id)
+                && docs.0.locate(e.id).is_err()
+                && !split(e)
+        })
+        .collect();
+    let mut parts = Vec::new();
+    if let [e] = made.as_slice() {
+        let what = if e.pattern().is_some() {
+            "pattern"
+        } else {
+            "region"
+        };
+        parts.push(format!(
+            "{what} \"{}\" added at {}",
+            region_name(docs.1, e),
+            position(seq, e.tick)
+        ));
+    }
+    if made.is_empty() {
+        return parts;
+    }
+    for (id, e) in &now {
+        let Some(o) = was.get(id) else { continue };
+        let (Some(a), Some(b)) = (fill_end_of(docs.0, o), fill_end_of(docs.1, e)) else {
+            continue;
+        };
+        if a != b && midi_window(o) == midi_window(e) {
+            let only = if b < a { " only" } else { "" };
+            parts.push(format!(
+                "{} now loops{only} until {}",
+                region_label(docs.0, o),
+                position(seq, b)
+            ));
+        }
+    }
+    parts
+}
+
+/// Where region `e` of `doc` stops playing, if it loops "until next
+/// region"; `None` for any other.
+fn fill_end_of(doc: &Document, e: &Event) -> Option<Tick> {
+    let EventBody::MidiRegion {
+        length,
+        loop_count: LoopCount::Fill,
+        ..
+    } = e.body
+    else {
+        return None;
+    };
+    let loc = doc.locate(e.id).ok()?;
+    let lane = doc.lane(loc.seq, loc.lane).ok()?;
+    let place = (lane, lane.take(loc.take)?);
+    let one = e.tick + length;
+    let stop = fill_stop(&mut Lengths::default(), doc, loc.seq, place, e);
+    Some(stop.map_or(one, |s| s.max(one)))
 }
 
 /// Whether MIDI region `o` (in lane `old`, now `e` in `new`, the same
@@ -895,6 +1169,9 @@ fn tracks(
                 count(r1, "region", "regions")
             ));
         }
+        // A pattern only edited counts as it was on both sides.
+        let (k0, k1) = kept_hits(old, l);
+        let n1 = n1 - k1 + k0;
         if n0 != n1 && !took {
             parts.push(format!(
                 "{} → {}",
@@ -910,6 +1187,7 @@ fn tracks(
         parts.extend(changed_controllers(old, l));
         // A region's gain, name, place, trim, split and fade lengths,
         // each named by the region (gap slice Task 7).
+        parts.extend(new_regions(docs, after, old, l));
         parts.extend(changed_regions(docs, after, old, l));
         // Neither a fade shape, an output, an instrument nor a mute takes
         // work away.
@@ -936,6 +1214,12 @@ fn tracks(
         }
         if old.solo != l.solo {
             parts.push(if l.solo { "soloed" } else { "unsoloed" }.into());
+        }
+        if old.hidden != l.hidden {
+            parts.push(if l.hidden { "hidden" } else { "shown" }.into());
+        }
+        if old.locked != l.locked {
+            parts.push(if l.locked { "locked" } else { UNLOCKED }.into());
         }
         if old.play_quantize != l.play_quantize {
             parts.push(format!(
@@ -1094,11 +1378,12 @@ fn rows_and_takes(after: &Sequence, old: &Lane, new: &Lane) -> (Vec<String>, boo
             continue;
         }
         took = true;
-        let notes = o
+        let stored = o
             .events
             .values()
             .filter(|e| matches!(e.body, EventBody::Note { .. }))
             .count();
+        let notes = stored + o.events.values().map(hits_of).sum::<usize>();
         let regions = o.events.values().filter(|e| is_region(&e.body)).count();
         let held: Vec<String> = [
             (regions > 0).then(|| count(regions, "region", "regions")),
@@ -1122,7 +1407,8 @@ fn rows_and_takes(after: &Sequence, old: &Lane, new: &Lane) -> (Vec<String>, boo
 
 /// Whether going from `old` to `new` takes something away (gap slice
 /// spec §5.3): an event of any take of `old` is missing from `new`, a
-/// take is gone, or a drum row is gone.
+/// take is gone, a drum row is gone, or a pattern lost a row or hits
+/// ([`pattern_lost`]).
 pub(crate) fn removes(old: &Lane, new: &Lane) -> bool {
     let events: std::collections::BTreeSet<EventId> = new
         .takes
@@ -1148,6 +1434,39 @@ pub(crate) fn removes(old: &Lane, new: &Lane) -> bool {
         .any(|e| !events.contains(&e.id) && !joined.contains(&e.id))
         || old.takes.iter().any(|t| new.take(t.id).is_none())
         || rows(old).iter().any(|r| !new_rows.contains(r))
+        || pattern_lost(old, new)
+}
+
+/// Whether a pattern of `old` that is still a region in `new` lost a row
+/// or some of its steps' hits, or is no pattern any more and its region
+/// owns fewer notes than it played.
+fn pattern_lost(old: &Lane, new: &Lane) -> bool {
+    let now = regions_of(new);
+    regions_of(old).into_iter().any(|(id, o)| {
+        let (Some(p), Some(e)) = (o.pattern(), now.get(&id)) else {
+            return false;
+        };
+        let Some(q) = e.pattern() else {
+            let owned = notes(new).values().filter(|n| n.region == Some(id)).count();
+            return owned < hits_of(o);
+        };
+        p.rows.iter().any(|r| {
+            let kept = q.rows.iter().find(|x| x.id == r.id);
+            kept.is_none_or(|x| steps_lost(&r.steps, &x.steps))
+        })
+    })
+}
+
+/// Whether a step of `old` has fewer hits in `new`, or none as it is gone.
+/// Steps that only turned lost nothing.
+fn steps_lost(old: &[Step], new: &[Step]) -> bool {
+    let hits = |s: &Step| if s.velocity > 0 { s.repeats } else { 0 };
+    let turned = || {
+        let same = |by: usize| old.iter().cycle().skip(by).take(old.len()).eq(new);
+        (1..old.len()).any(same)
+    };
+    let lost = |(i, s): (usize, &Step)| hits(s) > new.get(i).map_or(0, hits);
+    old.iter().enumerate().any(lost) && !turned()
 }
 
 /// A lane's notes over all its takes, by ID.
@@ -2392,7 +2711,7 @@ fn sends(before: &Document, after: &Document, old: &Strip, new: &Strip, parts: &
     }
 }
 
-/// Bypass and sidechain parts of a slot present before and after.
+/// Bypass, sidechain and looper parts of a slot present before and after.
 fn slot_parts(
     before: &Document,
     after: &Document,
@@ -2415,6 +2734,94 @@ fn slot_parts(
             sidechain_name(before, a.sidechain),
             sidechain_name(after, b.sidechain)
         ));
+    }
+    loop_parts(before, after, label, a, b, parts);
+}
+
+/// What changed in a looper: its loops, then its options.
+fn loop_parts(
+    before: &Document,
+    after: &Document,
+    label: &str,
+    a: &PluginSlot,
+    b: &PluginSlot,
+    parts: &mut Vec<String>,
+) {
+    if a.looper == b.looper {
+        return;
+    }
+    // Without loops it is as a new looper.
+    let new = LoopSet::new(SeqId(0));
+    let (old, set) = (
+        a.looper.as_deref().unwrap_or(&new),
+        b.looper.as_deref().unwrap_or(&new),
+    );
+    let mut say = |what: String| parts.push(format!("{label} {what}"));
+    for (i, (o, n)) in old.loops.iter().zip(&set.loops).enumerate() {
+        let name = format!("Loop {}", i + 1);
+        if n.layers.is_empty() && !o.layers.is_empty() {
+            say(format!("{name} cleared"));
+        } else if o.shown != n.shown {
+            say(format!("{name} layers {} → {}", o.shown, n.shown));
+        } else if o.layers != n.layers {
+            say(format!("{name} recorded again"));
+        }
+        if (o.unit, o.count) != (n.unit, n.count) {
+            say(format!("{name} length {} → {}", length(o), length(n)));
+        }
+        if o.level_db != n.level_db {
+            let (from, to) = (db(o.level_db.into()), db(n.level_db.into()));
+            say(format!("{name} level {from} → {to}"));
+        }
+        if o.output != n.output {
+            let (from, to) = (loop_output(before, o.output), loop_output(after, n.output));
+            say(format!("{name} output {from} → {to}"));
+        }
+        // A cleared loop has neither.
+        if n.layers.is_empty() && !o.layers.is_empty() {
+            continue;
+        }
+        if o.reverse != n.reverse {
+            let how = if n.reverse { "backward" } else { "forward" };
+            say(format!("{name} plays {how}"));
+        }
+        if o.half != n.half {
+            let speed = if n.half { "half" } else { "full" };
+            say(format!("{name} plays at {speed} speed"));
+        }
+    }
+    let on = |on: bool| if on { "on" } else { "off" };
+    if old.take_turns != set.take_turns {
+        say(format!("Take Turns {}", on(set.take_turns)));
+    }
+    if old.stop_at != set.stop_at {
+        let at = |at| match at {
+            LoopStopAt::Now => "Now",
+            LoopStopAt::LoopEnd => "Loop End",
+            LoopStopAt::Fade => "Fade",
+        };
+        say(format!("Stop At {} → {}", at(old.stop_at), at(set.stop_at)));
+    }
+    if old.with_song != set.with_song {
+        say(format!("With Song {}", on(set.with_song)));
+    }
+}
+
+fn loop_output(doc: &Document, o: Option<Output>) -> String {
+    o.map_or_else(|| "This channel".into(), |o| output_name(doc, o))
+}
+
+/// A loop's length setting: "Auto", "1 bar", "6 beats" or "Free".
+fn length(l: &LoopRow) -> String {
+    let unit = match l.unit {
+        LoopUnit::Free => return "Free".into(),
+        LoopUnit::Bars => "bar",
+        LoopUnit::Beats => "beat",
+    };
+    match l.count {
+        0 => format!("Auto ({unit}s)"),
+        1 => format!("1 {unit}"),
+        n => format!("{n} {unit}s"),
     }
 }
 
@@ -2502,6 +2909,68 @@ fn inserts(before: &Document, after: &Document, old: &Strip, new: &Strip, parts:
     }
     for (_, _, a, b) in &both {
         slot_parts(before, after, &label(a), a, b, parts);
+    }
+}
+
+/// `Strip Bass` / `insert Compressor settings changed` for each plug-in
+/// whose saved settings differ. Only for a step with nothing else to say:
+/// the song also stores what a plug-in holds without a step (a save does),
+/// which is no change of the sound.
+fn plugin_settings(before: &Document, after: &Document, out: &mut Vec<ChangeItem>) {
+    for id in strip_order(after) {
+        let strips = (before.mixer().strips(), after.mixer().strips());
+        let (Some(old), Some(new)) = (strips.0.get(&id), strips.1.get(&id)) else {
+            continue;
+        };
+        let own = |doc: &Document, s: &Strip| match s.kind {
+            StripKind::Instrument(d) => own_slot(doc, d).cloned(),
+            _ => None,
+        };
+        let changed = |a: Option<&PluginSlot>, b: Option<&PluginSlot>| match (a, b) {
+            (Some(a), Some(b)) => a.id == b.id && a.state != b.state,
+            _ => false,
+        };
+        let mut parts = Vec::new();
+        let (a, b) = (own(before, old), own(after, new));
+        if changed(a.as_ref(), b.as_ref()) {
+            parts.extend(b.map(|p| format!("instrument {}", shown_name(&p.plugin.name))));
+        }
+        if changed(old.eq.as_ref(), new.eq.as_ref()) {
+            parts.extend(
+                new.eq
+                    .as_ref()
+                    .map(|p| format!("EQ {}", shown_name(&p.plugin.name))),
+            );
+        }
+        for p in &new.inserts {
+            if changed(old.inserts.iter().find(|o| o.id == p.id), Some(p)) {
+                parts.push(format!("insert {}", shown_name(&p.plugin.name)));
+            }
+        }
+        let parts = capped(parts.into_iter().map(|p| p + " settings changed").collect());
+        if !parts.is_empty() {
+            out.push(item_of(strip(&old.name), parts.join(", "), old.co_producer));
+        }
+    }
+}
+
+/// What loading the user's preset `name` into `slot` is, on the sheet and
+/// in the notes: `Compressor on Bass` / `load your preset "Bass"`.
+pub fn preset_load_item(doc: &Document, slot: PluginInstanceId, name: &str) -> ChangeItem {
+    let plugin = doc.plugin_slot(slot).map(|s| shown_name(&s.plugin.name));
+    let plugin = plugin.unwrap_or_default();
+    let mut slots = doc.mixer().slots();
+    let on = slots.find(|(_, p)| p.id == slot).map(|(s, _)| s);
+    let on = on
+        .or_else(|| instrument_strip(doc, slot))
+        .and_then(|s| doc.mixer().strip(s).ok());
+    let change = format!("load your preset \"{}\"", shown_name(name));
+    match on {
+        Some(s) => {
+            let thing = format!("{plugin} on {}", shown_name(&s.name));
+            item_of(thing, change, s.co_producer)
+        }
+        None => item(plugin, change),
     }
 }
 
@@ -2751,6 +3220,9 @@ pub fn describe_with(before: &Document, after: &Document, params: ParamLookup) -
     destinations(before, after, &mut out);
     media_items(before, after, &mut out);
     song_settings(before, after, &mut out);
+    if out.is_empty() {
+        plugin_settings(before, after, &mut out);
+    }
     if out.is_empty() {
         out.push(item("The song".into(), "other changes".into()));
     }

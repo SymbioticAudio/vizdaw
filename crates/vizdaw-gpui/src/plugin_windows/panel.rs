@@ -230,7 +230,7 @@ impl PluginWindowView {
             params: &params,
             v,
             t: current(),
-            menu: self.menu,
+            menu: self.menu(),
             state: &self.panel,
             scope: &mut inner,
             window,

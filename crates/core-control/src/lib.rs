@@ -28,13 +28,16 @@ pub mod co_producer;
 pub mod element;
 pub mod error;
 pub mod keys;
+pub mod looper;
 pub mod manual;
 pub mod params;
+pub mod pattern;
 pub mod protocol;
 pub mod registry;
 pub mod request;
 pub mod server;
 pub mod starter;
+pub mod track_flags;
 pub mod transport;
 pub mod wait;
 

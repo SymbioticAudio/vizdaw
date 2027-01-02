@@ -7,7 +7,7 @@
 //! and the clock are all fakes; one test makes a real socket in a temp
 //! folder.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
@@ -78,6 +78,10 @@ struct FakeCalls {
     replies: RefCell<Vec<(u64, Result<Value, ControlError>)>>,
     next: RefCell<u64>,
     left: RefCell<Vec<u64>>,
+    /// The loopers the pump told it of last.
+    loopers: RefCell<Vec<Value>>,
+    /// Whether it told that the song has a pattern.
+    has_pattern: Cell<bool>,
     extended: RefCell<Vec<(u64, Duration)>>,
     /// The audit token every call carries (a peer the server read).
     peer: RefCell<Option<[u32; 8]>>,
@@ -93,6 +97,8 @@ impl FakeCalls {
             replies: RefCell::default(),
             next: RefCell::new(first),
             left: RefCell::default(),
+            loopers: RefCell::default(),
+            has_pattern: Cell::default(),
             extended: RefCell::default(),
             peer: RefCell::default(),
             epoch: 1,
@@ -175,6 +181,14 @@ impl CallSource for FakeCalls {
 
     fn epoch(&self) -> u64 {
         self.epoch
+    }
+
+    fn set_loopers(&self, loopers: Vec<Value>) {
+        *self.loopers.borrow_mut() = loopers;
+    }
+
+    fn set_has_pattern(&self, has: bool) {
+        self.has_pattern.set(has);
     }
 }
 
@@ -375,6 +389,7 @@ impl Rig {
         self.f.set_pending(Ok(PreviewRow {
             token: token('c'),
             needs_yes: true,
+            always_asks: false,
             items: items(),
         }));
     }
@@ -643,6 +658,36 @@ fn begin_end_and_preview_pass_through(cx: &mut TestAppContext) {
         err(r.call(cx, "co_producer.end", json!({}))).message,
         "No request is open."
     );
+}
+
+/// A Normalize that still runs has not changed its regions: a bounce is not
+/// previewed until it has.
+#[gpui::test]
+fn a_bounce_is_not_previewed_while_a_normalize_runs(cx: &mut TestAppContext) {
+    let r = rig(cx);
+    let plan = json!([{"id": "track.bounce_in_place", "params": {"seq": 3, "lane": 30}}]);
+    let normalize = cx.update(|cx| {
+        AppState::global(cx).update(cx, |a, _| {
+            let d = a.store.document_mut(r.doc).unwrap();
+            d.normalize_events(&[71], -1.).unwrap();
+            d.take_normalize_read().unwrap()
+        })
+    });
+    let e = err(r.call(cx, "co_producer.preview", json!({ "commands": plan })));
+    assert_eq!(e.code, ErrorCode::Busy);
+    assert_eq!(e.message, vizdaw_app::normalize::NORMALIZE_RUNNING);
+    ok(r.call(
+        cx,
+        "co_producer.preview",
+        json!({ "commands": rename_then_delete() }),
+    ));
+    let reply = normalize.run();
+    cx.update(|cx| {
+        AppState::global(cx).update(cx, |a, _| {
+            a.store.document_mut(r.doc).unwrap().land_normalize(reply)
+        })
+    });
+    ok(r.call(cx, "co_producer.preview", json!({ "commands": plan })));
 }
 
 /// Plan 8b Task 5: `asked` follows the begin, after the request's stamp.
@@ -1679,6 +1724,7 @@ fn one_sheet_per_document(cx: &mut TestAppContext) {
     b.set_pending(Ok(PreviewRow {
         token: token('c'),
         needs_yes: true,
+        always_asks: false,
         items: items(),
     }));
     let first = r.send(
@@ -1711,6 +1757,7 @@ fn a_preview_that_needs_no_yes_applies_with_no_sheet(cx: &mut TestAppContext) {
     r.f.set_pending(Ok(PreviewRow {
         token: token('c'),
         needs_yes: false,
+        always_asks: false,
         items: vec![],
     }));
     let v = ok(r.call(cx, "co_producer.apply", apply(&token('c'), rename())));
@@ -1767,6 +1814,7 @@ fn a_refused_wait_is_taken_by_its_own_call(cx: &mut TestAppContext) {
     r.f.set_pending(Ok(PreviewRow {
         token: token('e'),
         needs_yes: true,
+        always_asks: false,
         items: items(),
     }));
     let second = r.co.push("co_producer.apply", apply(&token('e'), rename()));
@@ -1924,6 +1972,7 @@ fn a_restarted_server_never_hears_the_last_ones_answers(cx: &mut TestAppContext)
     r.f.set_pending(Ok(PreviewRow {
         token: token('e'),
         needs_yes: true,
+        always_asks: false,
         items: items(),
     }));
     let new_apply = fresh.push(
@@ -2032,6 +2081,7 @@ fn an_old_servers_answers_are_dropped_by_epoch(cx: &mut TestAppContext) {
     r.f.set_pending(Ok(PreviewRow {
         token: token('e'),
         needs_yes: true,
+        always_asks: false,
         items: items(),
     }));
     let new_apply = fresh.push("co_producer.apply", apply(&token('e'), rename()));
@@ -2322,4 +2372,205 @@ fn insert_tempo_shape_is_applied(cx: &mut TestAppContext) {
     assert_eq!(ran[0].0, "transport.insert_tempo");
     assert!(ran[0].1.iter().any(|a| a.name == "shape"
         && matches!(&a.value, ControlValue::Text { value } if value == "s_curve")));
+}
+
+/// Slot 10 on strip 1 is a looper: Loop 1 has two layers of which one
+/// sounds, and plays.
+fn put_looper(r: &Rig, cx: &mut TestAppContext) {
+    use vizdaw_app::looper::{LoopState, LoopView};
+    use vizdaw_ffi::looper::{LooperLoopRow, LooperRow, LooperView};
+    let mut strip = strip_row(1, "Guitar", vizdaw_ffi::mixer::StripKindRow::Bus);
+    let mut slot = vizdaw_app::testing::slot_row(10, "Looper");
+    slot.plugin.format = vizdaw_ffi::snapshot::PluginFormatTag::Builtin;
+    slot.plugin.id = "looper".into();
+    strip.inserts = vec![slot];
+    r.f.edit_mixer(|m| m.strips = vec![strip]);
+    let one = LooperLoopRow {
+        layers: 2,
+        shown: 1,
+        beats: Some(8),
+        level_db: -3.5,
+        ..LooperLoopRow::default()
+    };
+    let row = LooperRow {
+        loops: [one, LooperLoopRow::default()],
+        take_turns: true,
+        stop_at: Default::default(),
+        with_song: true,
+        bpm: 120.0,
+        sample_rate: 48_000.0,
+        input: None,
+        not_hearing: false,
+        own_strip: false,
+        outputs: vec![],
+    };
+    let still = LoopView {
+        state: LoopState::Empty,
+        on: false,
+        position: 0.0,
+        layers: 0,
+        shown: 0,
+        len_beats: None,
+        frames: 0,
+        bpm: 120.0,
+        offset_beats: 0.0,
+    };
+    let playing = LoopView {
+        state: LoopState::Playing,
+        ..still
+    };
+    let view = LooperView {
+        loops: [playing, still],
+        loading: [false; 2],
+        out_of_tempo: [false; 2],
+        meet_beats: None,
+    };
+    r.f.set_looper(10, row, view.into());
+    // The song moved: its mixer is read again.
+    r.on_doc(cx, |d| d.undo());
+    r.f.clear_calls();
+}
+
+/// The command list tells of the front song's loopers, so that Co-Producer
+/// can name one.
+#[gpui::test]
+fn the_pump_tells_of_the_songs_loopers(cx: &mut TestAppContext) {
+    let r = rig(cx);
+    cx.update(|cx| co_producer::pump(&r.co, cx));
+    assert!(r.co.loopers.borrow().is_empty());
+    put_looper(&r, cx);
+    cx.update(|cx| co_producer::pump(&r.co, cx));
+    let told = r.co.loopers.borrow().clone();
+    assert_eq!(told.len(), 1);
+    let l = &told[0];
+    assert_eq!((&l["slot"], &l["strip"]), (&json!(10), &json!("Guitar")));
+    assert_eq!(l["take_turns"], json!(true));
+    assert_eq!(l["stop_at"], json!("now"));
+    let one = &l["loops"][0];
+    assert_eq!(
+        (&one["loop"], &one["state"]),
+        (&json!(1), &json!("playing"))
+    );
+    assert_eq!(
+        (&one["layers"], &one["undone_layers"]),
+        (&json!(1), &json!(1))
+    );
+    assert_eq!(one["level_db"], json!("-3.5"));
+    assert_eq!(one["output"], json!({"to": "channel"}));
+    assert_eq!(l["loops"][1]["state"], json!("empty"));
+    for l in [one, &l["loops"][1]] {
+        assert_eq!(l.get("files_missing"), None, "{l}");
+        assert_eq!(l.get("file_error"), None, "{l}");
+    }
+}
+
+/// A loop whose audio is not there, or not yet, is not told as an empty one.
+#[gpui::test]
+fn the_pump_tells_of_a_loop_that_loads_or_lost_its_files(cx: &mut TestAppContext) {
+    use vizdaw_app::DocSession;
+    use vizdaw_app::looper::LooperLive;
+    use vizdaw_ffi::looper::LooperRow;
+    let r = rig(cx);
+    put_looper(&r, cx);
+    let told = |change: &dyn Fn(&mut LooperRow, &mut LooperLive), cx: &mut TestAppContext| {
+        let (mut row, mut live) = r.f.looper(10).expect("a looper");
+        row.loops[1] = row.loops[0].clone();
+        change(&mut row, &mut live);
+        r.f.set_looper(10, row, live);
+        cx.update(|cx| co_producer::pump(&r.co, cx));
+        r.co.loopers.borrow()[0]["loops"][1].clone()
+    };
+    let l = told(&|_, live| live.loading[1] = true, cx);
+    assert_eq!((&l["state"], &l["layers"]), (&json!("loading"), &json!(1)));
+    let l = told(
+        &|row, live| {
+            live.loading[1] = false;
+            row.loops[1].missing = true;
+        },
+        cx,
+    );
+    assert_eq!(l["state"], json!("stopped"));
+    assert_eq!(l["files_missing"], json!(true));
+    let why = "The disk is full.";
+    let l = told(&|row, _| row.loops[1].file_error = Some(why.into()), cx);
+    assert_eq!(l["file_error"], json!(why));
+}
+
+/// A press and a clear are answered with what was asked for; a setting is
+/// done at once.
+#[gpui::test]
+fn a_loopers_answer_says_what_was_asked_for(cx: &mut TestAppContext) {
+    let r = rig(cx);
+    put_looper(&r, cx);
+    let plan = json!([
+        { "id": "looper.loop_1", "params": { "slot": 10 } },
+        { "id": "looper.clear", "params": { "slot": 10, "loop": 1 } },
+        { "id": "looper.clear", "params": { "slot": 10, "loop": 2 } },
+        { "id": "looper.reverse", "params": { "slot": 10, "loop": 1 } }
+    ]);
+    let v = ok(r.apply_allowed(cx, plan));
+    assert_eq!(
+        v["results"],
+        json!([
+            "looper.loop_1: pressed; it acts when its beat or its Stop At comes",
+            "looper.clear: asked for; it is silent now and leaves the song shortly",
+            // Nothing is left of it in the song.
+            "looper.clear: done",
+            "looper.reverse: done"
+        ])
+    );
+    // Without a yes nothing is pressed.
+    r.f.clear_calls();
+    let e = err(r.run(cx, "looper.loop_1", json!({ "slot": 10 })));
+    assert_eq!(e.code, ErrorCode::NotAllowed);
+    assert!(r.f.calls().is_empty(), "{:?}", r.f.calls());
+}
+
+/// To Track only adds, so it runs without a yes; the answer comes when the
+/// tracks are there, and says what they are. In an applied plan it is said to
+/// go on.
+#[gpui::test]
+fn to_track_answers_when_its_tracks_are_there(cx: &mut TestAppContext) {
+    let r = rig(cx);
+    put_looper(&r, cx);
+    r.f.set_to_track_report(vizdaw_ffi::looper::ToTrackReport {
+        loop_: 0,
+        tracks: vec![core_model::ids::LaneId(7)],
+        split: false,
+        copies: 4,
+        in_range: true,
+        effects_not_copied: true,
+        warnings: Vec::new(),
+    });
+    r.f.script_job(JobScript::done().steps(&[0.5, 0.6, 0.7]));
+    let p = json!({ "id": "looper.to_track", "params": { "slot": 10, "loop": 1 } });
+    let token = r.send(cx, "command.run", p);
+    let sent = "looper.to_track slot=10 loop=1 split=false".to_owned();
+    assert!(r.f.calls().contains(&sent), "{:?}", r.f.calls());
+    assert!(r.co.reply_to(token).is_none(), "its files are being made");
+    let mut told = None;
+    for _ in 0..10 {
+        r.pump(cx);
+        told = told.or_else(|| r.co.reply_to(token));
+    }
+    let v = ok(told.expect("answered once the job ended"));
+    assert_eq!(
+        v["status"],
+        "Loop 1 is on a new track, 4 copies. Effects after the looper were not copied."
+    );
+    let plan = json!([{ "id": "looper.to_track", "params": { "slot": 10, "loop": 1 } }]);
+    let v = ok(r.apply_allowed(cx, plan));
+    let said = "looper.to_track: started; the tracks come when their files are made";
+    assert_eq!(v["results"], json!([said]));
+}
+
+/// Bounce in Place in an applied plan is said to go on.
+#[gpui::test]
+fn a_bounce_in_place_goes_on_after_its_plan(cx: &mut TestAppContext) {
+    let r = rig(cx);
+    r.f.script_job(JobScript::done().steps(&[0.5, 0.6, 0.7]));
+    let plan = json!([{ "id": "track.bounce_in_place", "params": { "seq": 3, "lane": 30 } }]);
+    let v = ok(r.apply_allowed(cx, plan));
+    let said = "track.bounce_in_place: started; the new tracks come when their files are made";
+    assert_eq!(v["results"], json!([said]));
 }

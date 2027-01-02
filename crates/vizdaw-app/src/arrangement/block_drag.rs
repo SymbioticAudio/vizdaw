@@ -42,6 +42,18 @@ pub enum ArrangementHit {
 }
 
 impl ArrangementHit {
+    /// The track under the hit.
+    pub fn lane(&self) -> Option<u64> {
+        match self {
+            ArrangementHit::Handle(h) => Some(h.lane.lane),
+            ArrangementHit::Block { lane, .. }
+            | ArrangementHit::Edge { lane, .. }
+            | ArrangementHit::Lane { lane, .. } => Some(*lane),
+            ArrangementHit::Empty { lane, .. } => *lane,
+            ArrangementHit::Tempo { .. } => None,
+        }
+    }
+
     /// The block under the hit, on its body or its edge: a click on an
     /// edge selects, erases and opens as one on the body does.
     pub fn block(&self) -> Option<(u64, usize)> {

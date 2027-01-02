@@ -186,10 +186,12 @@ pub fn bounce_status(r: &BounceResultRow, problems: &[String]) -> Option<String>
 /// The failure when a control call's wait expires with the job running
 /// (Swift `ControlJobs.expiredMessage`).
 pub fn expired_message(j: &JobRow) -> String {
+    let why = j.message.as_ref().map(|m| format!(". {m}"));
     format!(
-        "job {} is still running after {} minutes; it was not cancelled",
+        "job {} is still running after {} minutes; it was not cancelled{}",
         j.id,
-        JOB_WAIT_MS / 60_000
+        JOB_WAIT_MS / 60_000,
+        why.unwrap_or_default()
     )
 }
 
@@ -234,6 +236,8 @@ pub fn failure_title(kind: JobKindRow) -> &'static str {
         K::ExportAaf => "AAF Export Failed",
         K::ImportAaf => "AAF Import Failed",
         K::ImportStems => "Stems Import Failed",
+        K::LoopToTrack => "To Track Failed",
+        K::BounceInPlace => "Bounce in Place Failed",
     }
 }
 
@@ -255,6 +259,8 @@ pub fn job_text(kind: JobKindRow) -> &'static str {
         K::ExportAaf => "Exporting AAF…",
         K::ImportAaf => "Importing AAF…",
         K::ImportStems => "Importing Stems…",
+        K::LoopToTrack => "Putting the loop on a track…",
+        K::BounceInPlace => "Bouncing in place…",
     }
 }
 
@@ -516,6 +522,14 @@ impl DocumentModel {
     /// the app's polling and the control channel both answer through
     /// here.
     pub fn job_answer(&self, r: &JobRow) -> JobAnswer {
+        if (r.kind, r.state) == (JobKindRow::LoopToTrack, JobStateRow::Done) {
+            let made = self.session.looper_to_track_report(r.id).ok().flatten();
+            return JobAnswer::Ok(made.map(|m| crate::looper::made_text(&m)));
+        }
+        if (r.kind, r.state) == (JobKindRow::BounceInPlace, JobStateRow::Done) {
+            let made = self.session.bounce_in_place_report(r.id);
+            return JobAnswer::Ok(made.map(|m| self.bounce_landed(r.id, m)));
+        }
         let bounced = if r.kind == JobKindRow::Bounce {
             self.session.bounce_result(r.id).ok().flatten()
         } else {
@@ -571,7 +585,7 @@ impl DocumentModel {
             );
             match answer {
                 JobAnswer::Wait => still.push(r),
-                JobAnswer::Ok(_) => {
+                JobAnswer::Ok(status) => {
                     if !r.problems.is_empty() {
                         self.job_problems = r.problems.clone();
                     }
@@ -605,7 +619,14 @@ impl DocumentModel {
                     self.aaf_export_job_done(&r);
                     // A done Hold job is a preview, not a report.
                     self.merge_job_done(&r);
+                    // Asked before the document is read again.
+                    let new = self.bounce_selects(r.id);
                     self.refresh_after_job();
+                    self.select_bounced(&new);
+                    let told = [JobKindRow::LoopToTrack, JobKindRow::BounceInPlace];
+                    if told.contains(&r.kind) && status.is_some() {
+                        self.set_status(status);
+                    }
                 }
                 JobAnswer::Failed(message) => {
                     if r.state == JobStateRow::Cancelled {
@@ -778,7 +799,7 @@ impl DocumentModel {
         }
         let target = import_target(
             self.selected_seq(),
-            &self.selection().lanes,
+            &self.acted_selection().lanes,
             paths.len(),
             self.last_transport().tick,
         )

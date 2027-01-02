@@ -46,8 +46,7 @@ impl PoolLabels {
     /// The full pool's Compact button (`:74`).
     pub const COMPACT: &'static str = "Compact";
     /// Its help (`:75`).
-    pub const COMPACT_HELP: &'static str =
-        "Remove every item no region uses (one undo step). Their files go to the Trash on save.";
+    pub const COMPACT_HELP: &'static str = "Remove every item no region or loop uses (one undo step). Their files go to the Trash on save.";
     /// The compact pool's Compact item: a menu item shows no help, so the
     /// title says it (`:157`).
     pub const COMPACT_MENU: &'static str = "Compact (Remove Unused Items)";

@@ -21,7 +21,7 @@ pub use crate::destination_commands::DESTINATION_COMMANDS;
 use crate::document::DocumentModel;
 pub use crate::drum_grid::{DRUM_COMMANDS, drum_enabled, drum_is_on, run_drum};
 use crate::editor::{
-    DetailEditorKind, GESTURE_OPEN, NOTHING_TO_TEAR_OFF, NudgeDirection, Tool, TornId,
+    DetailEditorKind, DetailSlot, GESTURE_OPEN, NOTHING_TO_TEAR_OFF, NudgeDirection, Tool, TornId,
 };
 pub use crate::lane_inputs::LANE_INPUT_COMMANDS;
 use crate::list::MapChange;
@@ -37,7 +37,7 @@ use crate::step_entry::STEP_COMMANDS;
 pub use crate::take_commands::TAKE_COMMANDS;
 pub use crate::track_routing::ROUTING_COMMANDS;
 use crate::transport_bar::TransportLayout;
-use crate::transport_fields::{READOUT_RECORDING, TransportField};
+use crate::transport_fields::{READOUT_RECORDING, TransportField, readout_refusal};
 
 /// The registry IDs `run` handles.
 pub const DOCUMENT_COMMANDS: &[&str] = &[
@@ -63,9 +63,14 @@ pub const DOCUMENT_COMMANDS: &[&str] = &[
     "track.duplicate",
     "track.delete",
     "track.rename",
+    "track.bounce_in_place",
+    "region.bounce_in_place",
     "track.make_mine",
     "track.select_previous",
     "track.select_next",
+    "track.hide",
+    "track.show_all_hidden",
+    "track.lock",
 ];
 
 /// The tool an `editors.tool_…` command picks.
@@ -90,10 +95,12 @@ pub const EDITOR_COMMANDS: &[&str] = &[
     "editors.list",
     "editors.strip_chart",
     "editors.drum_grid",
+    "editors.step_editor",
     "editors.piano_roll_window",
     "editors.list_window",
     "editors.strip_chart_window",
     "editors.drum_grid_window",
+    "editors.step_editor_window",
     "editors.close_detail",
     "editors.insert_event",
     "editors.nudge_earlier",
@@ -121,7 +128,7 @@ pub const VIEW_COMMANDS: &[&str] = &[
 
 /// The registry IDs of the mixer's commands `run` handles: the Mixer
 /// window (the UI opens it, see [`Ran::open_mixer_window`]), the channel's
-/// automation commands, the Automation menu's modes, New Bus, the strip
+/// automation commands, Track › Automation's modes, New Bus, the strip
 /// edits, the plug-in edits, Set Track Instrument and New Plug-in
 /// Instrument Track, the strip colour, Make Mine on a Co-Producer strip,
 /// the group and VCA edits (registry `GROUP_IDS`) and a MIDI strip's mix.
@@ -151,6 +158,9 @@ pub const MIXER_COMMANDS: &[&str] = &[
     "mixer.replace_insert",
     "mixer.set_param",
     "mixer.load_preset",
+    "mixer.save_preset",
+    "mixer.rename_preset",
+    "mixer.delete_preset",
     "track.set_instrument",
     "track.new_plugin_instrument",
     "mixer.remove_bus",
@@ -174,22 +184,24 @@ pub const MIXER_COMMANDS: &[&str] = &[
     "destination.set_midi_mix",
 ];
 
-/// The Editors menu's Open … in Window commands (⌥⌘1–⌥⌘4) and the editor
+/// The Editors menu's Open … in Window commands (⌥⌘1–⌥⌘4, ⌥⌘6) and the editor
 /// each opens (`M/ControlCommands.swift:291`, `S/AppCommands.swift:206-212`).
-pub const WINDOW_COMMANDS: [(&str, DetailEditorKind); 4] = [
+pub const WINDOW_COMMANDS: [(&str, DetailEditorKind); 5] = [
     ("editors.piano_roll_window", DetailEditorKind::PianoRoll),
     ("editors.list_window", DetailEditorKind::List),
     ("editors.strip_chart_window", DetailEditorKind::StripChart),
     ("editors.drum_grid_window", DetailEditorKind::DrumGrid),
+    ("editors.step_editor_window", DetailEditorKind::StepEditor),
 ];
 
-/// The Editors menu's ⌘1–⌘4 and the editor each shows
+/// The Editors menu's ⌘1–⌘4 and ⌘6, and the editor each shows
 /// (`M/ControlCommands.swift:287-290`).
-const DETAIL_COMMANDS: [(&str, DetailEditorKind); 4] = [
+const DETAIL_COMMANDS: [(&str, DetailEditorKind); 5] = [
     ("editors.piano_roll", DetailEditorKind::PianoRoll),
     ("editors.list", DetailEditorKind::List),
     ("editors.strip_chart", DetailEditorKind::StripChart),
     ("editors.drum_grid", DetailEditorKind::DrumGrid),
+    ("editors.step_editor", DetailEditorKind::StepEditor),
 ];
 
 const NO_DETAIL: &str = "No detail editor is open.";
@@ -220,6 +232,7 @@ pub const TRANSPORT_COMMANDS: &[&str] = &[
     "transport.loop_to_selection",
     "transport.insert_tempo",
     "transport.insert_meter",
+    TAP_TEMPO,
     "transport.go_position",
     "transport.go_edit_in",
     "transport.record",
@@ -331,6 +344,9 @@ const LOOP_RANGE_COMMANDS: &[&str] = &[
 /// Insert Tempo Change and Insert Meter Change (slice s88 Task 10b). They
 /// have no key of their own, so a text field never holds them.
 const MAP_CHANGE_COMMANDS: &[&str] = &["transport.insert_tempo", "transport.insert_meter"];
+/// Tap Tempo: one tap, now. The window times a key's and a learned MIDI
+/// message's itself.
+pub const TAP_TEMPO: &str = "transport.tap_tempo";
 /// An insert refused with no word from the core.
 const MAP_CHANGE_REFUSED: &str = "The change was refused.";
 
@@ -348,8 +364,8 @@ const NOT_YET: &str = "Scrubbing is not available yet.";
 const NO_SELECTION: &str = "Select something in the shown sequence first.";
 const NO_EDIT_IN: &str = "Set an edit-in point (select a time range) first.";
 
-const NO_SEQUENCE: &str = "Select a sequence first.";
-const NO_TRACK: &str = "Select a track in the arrangement first.";
+pub(crate) const NO_SEQUENCE: &str = "Select a sequence first.";
+pub(crate) const NO_TRACK: &str = "Select a track in the arrangement first.";
 /// What the status line says after a MIDI track is made with no destination.
 const NO_MIDI_DESTINATION_YET: &str =
     "No external MIDI destination yet: choose one in the track's destination menu.";
@@ -544,7 +560,10 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
     // The views and panes can change at any time; the mixer's commands
     // need only the document, the mode commands a strip selection.
     if mode_of(id).is_some() {
-        return !doc.selected_strips().is_empty();
+        return !doc.acted_strips().is_empty();
+    }
+    if crate::looper::is_command(id) {
+        return doc.has_looper();
     }
     if id == SUSPEND
         || VIEW_COMMANDS.contains(&id)
@@ -589,6 +608,9 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
     if DRUM_COMMANDS.contains(&id) {
         return drum_enabled(id, doc);
     }
+    if crate::step_editor::is_command(id) {
+        return crate::step_editor::enabled(id, doc);
+    }
     if EDITOR_COMMANDS.contains(&id) {
         return match id {
             "editors.close_detail" => doc.layout().detail.is_some(),
@@ -596,6 +618,9 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
             _ if NudgeDirection::of_command(id).is_some() => nudge_ready(doc),
             // A drag keeps the tool it began with.
             _ if tool_of(id).is_some() => !doc.gesture_open(),
+            _ if core_control::pattern::EDITOR_IDS.contains(&id) => {
+                DetailEditorKind::StepEditor.is_available(doc.has_pattern())
+            }
             _ => true,
         };
     }
@@ -603,8 +628,8 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
         return false;
     }
     match id {
-        "edit.undo" => doc.can_undo() && !doc.gesture_open(),
-        "edit.redo" => doc.can_redo() && !doc.gesture_open(),
+        "edit.undo" => doc.tapping() || (doc.can_undo() && !doc.steps_wait()),
+        "edit.redo" => doc.can_redo() && !doc.steps_wait(),
         // Midi-regions Task 12: any song with a shown sequence; a
         // playhead outside every region says so when it runs.
         "edit.split_at_playhead" => doc.selected_seq().is_some() && !doc.gesture_open(),
@@ -613,17 +638,22 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
         "edit.mute_regions" => !doc.selected_regions().is_empty() && !doc.gesture_open(),
         "edit.loop_regions" => doc.first_selected_midi_region().is_some() && !doc.gesture_open(),
         "edit.rename_region" => doc.selected_regions().len() == 1 && !doc.gesture_open(),
+        _ if crate::bounce_in_place::is_command(id) => crate::bounce_in_place::enabled(id, doc),
         _ if CLIPBOARD_COMMANDS.contains(&id) => crate::clipboard::enabled(id, doc),
         _ if crate::thin::thinning_of(id).is_some() => crate::thin::enabled(doc),
-        _ if TRACK_STEPS.contains(&id) => !doc.lanes().is_empty() && !doc.gesture_open(),
+        _ if crate::track_flags::is_command(id) => crate::track_flags::enabled(id, doc),
+        _ if TRACK_STEPS.contains(&id) => {
+            doc.visible_lanes().next().is_some() && !doc.gesture_open()
+        }
         _ if kind_of(id).is_some() => doc.selected_seq().is_some(),
+        "track.delete" | "track.rename" => selected_row(doc).is_some_and(|l| !l.locked),
         // Plan 8b Ruling 1: only a Co-Producer track (`M/TrackCommands.swift:61-65`).
         "track.make_mine" => {
             doc.selected_seq().is_some()
                 && doc
                     .selected_lane()
                     .and_then(|l| doc.lanes().iter().find(|r| r.id == l))
-                    .is_some_and(|r| r.co_producer)
+                    .is_some_and(|r| r.co_producer && !r.locked)
         }
         _ => doc.selected_seq().is_some() && doc.selected_lane().is_some(),
     }
@@ -647,6 +677,9 @@ pub fn perform_from_menu_in(
     if id == SUSPEND {
         suspend(&[]).map_err(|e| refused(doc, e))?;
         return Ok(ran(doc));
+    }
+    if crate::looper::is_command(id) {
+        return crate::looper::run_key(id, None, doc);
     }
     // The selection's group and VCA commands: the channel name menu's
     // implementation, or the VCA picker (mixer channel menu slice).
@@ -696,6 +729,16 @@ pub fn perform_from_menu_in(
     if DRUM_COMMANDS.contains(&id) {
         return run_drum(id, &[], doc).map_err(|e| refused(doc, e));
     }
+    // What the app does not offer yet does nothing, and says nothing.
+    if core_control::pattern::is_hidden(id, doc.has_pattern()) {
+        return Err(unavailable(&format!("There is no command {id}.")));
+    }
+    if crate::step_editor::is_command(id) {
+        return crate::step_editor::run_key(id, doc, window).map_err(|e| match e.dialog {
+            Some(_) => e,
+            None => refused(doc, e),
+        });
+    }
     if EDITOR_COMMANDS.contains(&id) {
         return run_editor(id, &[], doc, window).map_err(|e| refused(doc, e));
     }
@@ -721,6 +764,12 @@ pub fn perform_from_menu_in(
             None => refused(doc, e),
         });
     }
+    if crate::bounce_in_place::is_command(id) {
+        return crate::bounce_in_place::run(id, &[], doc).map_err(|e| match e.dialog {
+            Some(_) => e,
+            None => refused(doc, e),
+        });
+    }
     if CLIPBOARD_COMMANDS.contains(&id) {
         return crate::clipboard::run(id, &[], doc).map_err(|e| match e.dialog {
             Some(_) => e,
@@ -730,11 +779,19 @@ pub fn perform_from_menu_in(
     if crate::thin::thinning_of(id).is_some() {
         return crate::thin::run(id, &[], doc).map_err(|e| refused(doc, e));
     }
+    if crate::track_flags::is_command(id) {
+        return crate::track_flags::perform_from_menu(id, doc);
+    }
     if TRACK_STEPS.contains(&id) {
         return run_track_step(id, &[], doc).map_err(|e| refused(doc, e));
     }
     if matches!(id, "edit.undo" | "edit.redo") {
         let undo = id == "edit.undo";
+        // Taps go first, as with Esc: Undo means them and not the edit
+        // before them. Redo drops them and goes on.
+        if doc.cancel_taps() && undo {
+            return Ok(ran(doc));
+        }
         if !(if undo { doc.can_undo() } else { doc.can_redo() }) {
             return Err(refused(
                 doc,
@@ -745,7 +802,7 @@ pub fn perform_from_menu_in(
                 }),
             ));
         }
-        if doc.gesture_open() {
+        if doc.steps_wait() {
             return Err(refused(doc, unavailable(GESTURE_OPEN)));
         }
         // The model's own step: Busy is silent, any other failure an alert.
@@ -773,9 +830,20 @@ pub fn perform_from_menu_in(
         return Err(refused(doc, e));
     }
     if id == "track.rename" {
+        // No field opens for a name that would be refused.
+        if let Some(l) = selected_row(doc).filter(|l| l.locked) {
+            let said = crate::track_flags::locked_text(&l.name);
+            return Err(refused(doc, unavailable(&said)));
+        }
         return Err(ControlError::dialog("Rename Track", &["name"]));
     }
     run_track(id, &[], doc, false).map_err(|e| refused(doc, e))
+}
+
+/// The selected track of the shown sequence.
+fn selected_row(doc: &DocumentModel) -> Option<&LaneRow> {
+    let id = doc.selected_lane()?;
+    doc.lanes().iter().find(|l| l.id == id)
 }
 
 /// A Region menu command, or the channel's key-only Set Fade Shape.
@@ -784,7 +852,7 @@ fn is_region(id: &str) -> bool {
 }
 
 /// A refusal shows in the status line, and is returned.
-fn refused(doc: &mut DocumentModel, e: ControlError) -> ControlError {
+pub(crate) fn refused(doc: &mut DocumentModel, e: ControlError) -> ControlError {
     doc.set_status(Some(e.message.clone()));
     e
 }
@@ -825,6 +893,7 @@ pub fn is_on(id: &str, doc: &DocumentModel) -> bool {
         SUSPEND => automation_suspended(),
         _ if STEP_COMMANDS.contains(&id) => crate::step_entry::step_is_on(id, doc),
         _ if DRUM_COMMANDS.contains(&id) => drum_is_on(id, doc),
+        _ if crate::step_editor::is_command(id) => crate::step_editor::is_on(id, doc),
         _ => crate::view::is_on(id, doc),
     }
 }
@@ -902,9 +971,21 @@ fn run_quietly(
     doc: &mut DocumentModel,
     window: Option<TornId>,
 ) -> Result<Ran, ControlError> {
+    if crate::step_editor::is_command(id) {
+        if let Some(w) = window {
+            doc.step_editor_used(DetailSlot::Window(w));
+        }
+        return crate::step_editor::run(id, args, doc);
+    }
     // The gap slice's new commands run through the translator table.
     if crate::translated_commands::IDS.contains(&id) {
         return crate::translated_commands::run(id, args, doc);
+    }
+    if crate::looper::is_command(id) {
+        return crate::looper::run_command(id, args, doc);
+    }
+    if crate::bounce_in_place::is_command(id) {
+        return crate::bounce_in_place::run(id, args, doc);
     }
     if crate::sequences::SEQUENCE_ADDS.contains(&id) {
         return crate::sequences::run_add(id, args, doc);
@@ -998,6 +1079,9 @@ fn run_quietly(
     if matches!(id, "edit.undo" | "edit.redo") {
         return run_step(id == "edit.undo", doc);
     }
+    if crate::track_flags::is_command(id) {
+        return crate::track_flags::run(id, args, doc);
+    }
     if TRACK_STEPS.contains(&id) {
         return run_track_step(id, args, doc);
     }
@@ -1016,6 +1100,9 @@ fn run_track_step(
     }
     if doc.lanes().is_empty() {
         return Err(unavailable("There are no tracks to select."));
+    }
+    if doc.visible_lanes().next().is_none() {
+        return Err(unavailable("Every track is hidden."));
     }
     doc.step_track(id == "track.select_next");
     Ok(ran(doc))
@@ -1222,7 +1309,10 @@ fn select_new(doc: &mut DocumentModel, seq: u64, before: &[u64]) {
 }
 
 /// Undo or Redo over the channel: a busy core is the call's `busy` error.
+/// Taps are dropped, and the step is made all the same: a program means its
+/// step.
 fn run_step(undo: bool, doc: &mut DocumentModel) -> Result<Ran, ControlError> {
+    doc.cancel_taps();
     let has = if undo { doc.can_undo() } else { doc.can_redo() };
     if !has {
         return Err(unavailable(if undo {
@@ -1231,7 +1321,7 @@ fn run_step(undo: bool, doc: &mut DocumentModel) -> Result<Ran, ControlError> {
             "Nothing to redo."
         }));
     }
-    if doc.gesture_open() {
+    if doc.steps_wait() {
         return Err(unavailable(GESTURE_OPEN));
     }
     let result = if undo {
@@ -1273,6 +1363,9 @@ fn run_editor(
     window: Option<TornId>,
 ) -> Result<Ran, ControlError> {
     check_names(id, args)?;
+    if core_control::pattern::is_hidden(id, doc.has_pattern()) {
+        return Err(unavailable(&format!("There is no command {id}.")));
+    }
     if let Some(&(_, kind)) = WINDOW_COMMANDS.iter().find(|(w, _)| *w == id) {
         // `S/AppCommands.swift:209`: from a window, a copy of its detail;
         // a window that is gone tears off nothing.
@@ -1393,6 +1486,7 @@ fn transport_enabled(id: &str, doc: &DocumentModel) -> bool {
         _ if MAP_CHANGE_COMMANDS.contains(&id) => {
             seq && !doc.gesture_open() && !doc.map_change_waits()
         }
+        TAP_TEMPO => readout_refusal(doc).is_none(),
         // Locators need no sequence, as in `run`.
         _ if locator(id).is_some() => true,
         _ => seq,
@@ -1523,6 +1617,12 @@ fn run_transport(
         }
         _ if LOOP_RANGE_COMMANDS.contains(&id) => run_loop_range(id, args, doc)?,
         _ if MAP_CHANGE_COMMANDS.contains(&id) => run_map_change(id, args, doc)?,
+        TAP_TEMPO => {
+            doc.tap_tempo(None);
+            if !doc.tapping() {
+                return Err(unavailable(doc.status().unwrap_or_default()));
+            }
+        }
         _ if NAMED_MARKS.contains(&id) => run_named_mark(id, args, doc)?,
         _ if locator(id).is_some() => {
             if let Some(e) = text_gate(doc) {

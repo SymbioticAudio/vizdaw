@@ -8,7 +8,7 @@ use core_media::MediaError;
 use core_media::caf::{CafReader, hash_file};
 use core_media::import::{Imported, MediaImporter, import_reserved};
 use core_model::document::MediaItem;
-use core_model::format::AudioFormat;
+use core_model::format::{AudioFormat, BitDepth};
 use core_model::ids::MediaId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -41,6 +41,20 @@ pub struct Lost {
     /// only a content-hash match counts, since a file of the same name
     /// and duration is exactly what made it changed (final review I1).
     pub changed: bool,
+    /// The format its file has to have: the project's, but a loop's own.
+    pub format: AudioFormat,
+}
+
+/// The format a file for item `m` has to have. `loops`:
+/// [`crate::media::only_loops`].
+pub fn format_for(m: &MediaItem, project: AudioFormat, loops: &BTreeSet<MediaId>) -> AudioFormat {
+    if !loops.contains(&m.id) {
+        return project;
+    }
+    AudioFormat {
+        sample_rate: m.sample_rate,
+        depth: BitDepth::Float32,
+    }
 }
 
 /// `Media/<name>` when `src` is a file directly in `root`'s `Media/` (not
@@ -273,7 +287,6 @@ pub fn search(
     root: &Path,
     folder: &Path,
     lost: Vec<Lost>,
-    format: AudioFormat,
     named: &BTreeMap<String, Option<String>>,
     unapplied: &AtomicUsize,
     progress: &AtomicU32,
@@ -343,7 +356,8 @@ pub fn search(
     let mut out = Vec::with_capacity(lost.len());
     // One file in `Media/` per found file (5b final review m2, Task 6
     // N1): items of one hash share the copy made for the first of them.
-    let mut copies: BTreeMap<PathBuf, Result<RelinkFile, String>> = BTreeMap::new();
+    // Of one format, that is.
+    let mut copies: BTreeMap<(PathBuf, u32, u32), Result<RelinkFile, String>> = BTreeMap::new();
     let mut taken: BTreeSet<PathBuf> = found.iter().flatten().cloned().collect();
     for (k, (l, f)) in lost.iter().zip(found).enumerate() {
         let Some(f) = f else {
@@ -353,7 +367,11 @@ pub fn search(
             ));
             continue;
         };
-        if let Some(r) = copies.get(&f) {
+        let as_copy = |f: &Path| {
+            let format = l.format;
+            (f.to_path_buf(), format.sample_rate, format.depth.bits())
+        };
+        if let Some(r) = copies.get(&as_copy(&f)) {
             out.push((l.media, r.clone().map_err(|e| format!("{}: {e}", l.name))));
             done += 1.0;
             continue;
@@ -364,7 +382,7 @@ pub fn search(
                 importer,
                 root,
                 f,
-                format,
+                l.format,
                 named,
                 unapplied,
                 &mut |p| progress.store(((base + p) / n).to_bits(), Ordering::Relaxed),
@@ -404,7 +422,7 @@ pub fn search(
             }
             r => {
                 let r = r.map_err(|e| e.to_string());
-                copies.insert(from, r.clone());
+                copies.insert(as_copy(&from), r.clone());
                 out.push((l.media, r.map_err(|e| format!("{}: {e}", l.name))));
             }
         }

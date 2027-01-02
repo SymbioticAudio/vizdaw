@@ -633,7 +633,8 @@ fn render_smf(
     opts: &SmfOptions,
     cancel: &AtomicBool,
 ) -> Result<(Vec<Vec<u8>>, Report), IoError> {
-    let (file, report) = midi_out::to_smf_until(doc, opts, cancel)?;
+    let (file, mut report) = midi_out::to_smf_until(doc, opts, cancel)?;
+    crate::loops_out::not_in_file(doc, &mut report);
     Ok((vec![core_io::smf::write(&file)?], report))
 }
 
@@ -654,6 +655,7 @@ fn render_clips(
         files.push(core_io::clip::write(&clip));
         report.merge(r);
     }
+    crate::loops_out::not_in_file(doc, &mut report);
     Ok((files, report))
 }
 

@@ -16,6 +16,8 @@ use vizdaw_ffi::step::{NoteValueRow, StepInputRow, StepNoteRow, StepStateRow};
 use crate::alerts::error_message;
 use crate::commands::{Ran, TEXT_FIELD_HAS_KEYBOARD, check_names, on_flag, ran};
 use crate::document::DocumentModel;
+use crate::step_editor::Entered;
+use crate::track_flags::locked_text;
 
 /// The velocity of typed notes (a played note keeps its own): 100 as 16
 /// bits.
@@ -28,6 +30,8 @@ pub const OFF: &str = "Step entry is off (MIDI > Step Entry).";
 pub const SEQUENCE_CHANGED: &str = "Step entry ended: the sequence changed.";
 /// Step entry ended because its track was deleted.
 pub const TRACK_GONE: &str = "Step entry ended: its track is gone.";
+/// Step entry ended: its track was hidden, and no editor shows it.
+pub const TRACK_HIDDEN: &str = "Step entry ended: its track is hidden.";
 /// Step entry has no track to start on.
 pub const NO_TRACK: &str = "Select a sequence with a track first.";
 
@@ -116,6 +120,8 @@ pub fn title(v: NoteValueRow) -> &'static str {
 pub struct StepEntryModel {
     state: Option<StepStateRow>,
     target: Option<LaneRef>,
+    /// The hits among the past steps.
+    entered: Entered,
 }
 
 impl StepEntryModel {
@@ -136,8 +142,7 @@ impl StepEntryModel {
     }
 
     fn stop(&mut self) {
-        self.state = None;
-        self.target = None;
+        *self = StepEntryModel::default();
     }
 }
 
@@ -163,6 +168,22 @@ impl DocumentModel {
         &self.step
     }
 
+    pub(crate) fn step_entered(&self) -> &Entered {
+        &self.step.entered
+    }
+
+    pub(crate) fn step_entered_mut(&mut self) -> &mut Entered {
+        &mut self.step.entered
+    }
+
+    /// The state after a step the core did not take, unless step entry
+    /// ended with it.
+    pub(crate) fn set_step_state(&mut self, s: StepStateRow) {
+        if self.step.is_on() {
+            self.step.state = Some(s);
+        }
+    }
+
     /// Step entry is on (Record is refused, the step keys win).
     pub fn step_entry_on(&self) -> bool {
         self.step.is_on()
@@ -172,13 +193,15 @@ impl DocumentModel {
     /// shown sequence, else its first track.
     pub fn step_lane(&self) -> Option<LaneRef> {
         let seq = self.selected_seq()?;
-        let lane = self
-            .selected_lane()
-            .or_else(|| self.lanes().first().map(|l| l.id))?;
+        let selected = self.selected_lanes().first().copied();
+        let lane = selected
+            .filter(|&l| self.lanes().iter().any(|r| r.id == l) && self.lane_in_sight(seq, l))
+            .or_else(|| self.visible_lanes().next().map(|l| l.id))?;
         Some(LaneRef { seq, lane })
     }
 
-    /// Turns step entry on at the transport's position (read first).
+    /// Turns step entry on at the transport's position (read first); not
+    /// on a locked track.
     pub fn start_step_entry(&mut self) -> Result<(), ControlError> {
         let _ = self.poll_transport();
         if self.is_playing() {
@@ -187,10 +210,18 @@ impl DocumentModel {
         let Some(target) = self.step_lane() else {
             return Err(unavailable(NO_TRACK));
         };
+        if let Some(l) = self
+            .lanes()
+            .iter()
+            .find(|l| l.id == target.lane && l.locked)
+        {
+            return Err(refused(&locked_text(&l.name)));
+        }
         let tick = self.last_transport().tick;
         self.step = StepEntryModel {
             state: Some(vizdaw_ffi::step_state_new(tick)),
             target: Some(target),
+            entered: Entered::default(),
         };
         Ok(())
     }
@@ -209,11 +240,14 @@ impl DocumentModel {
         if !self.lanes().iter().any(|l| l.id == t.lane) {
             return Some(TRACK_GONE);
         }
+        if !self.lane_in_sight(t.seq, t.lane) {
+            return Some(TRACK_HIDDEN);
+        }
         None
     }
 
     /// Ends step entry, saying why in the status line, once its target is
-    /// gone (the shown sequence changed, its track was deleted). The
+    /// gone (the shown sequence changed, its track was deleted or hidden). The
     /// document calls it whenever either changes.
     pub(crate) fn check_step_target(&mut self) {
         if let Some(why) = self.step_end_reason() {
@@ -241,16 +275,42 @@ impl DocumentModel {
             self.step.state = Some(s);
             return Err(refused(PLAYING));
         }
+        // A rest, a tie and Delete Last Step can move the position without
+        // an edit for the core to refuse. A played chord is refused by the
+        // core, once, when its last key goes up.
+        let steps = matches!(
+            input,
+            StepInputRow::Rest
+                | StepInputRow::Tie
+                | StepInputRow::DeleteLast
+                | StepInputRow::Notes { .. }
+        );
+        if steps && self.refuse_locked(&[(t.seq, t.lane)]) {
+            return Err(refused(self.status().unwrap_or_default()));
+        }
         s.tick = self.last_transport().tick;
         let note = matches!(
             input,
             StepInputRow::NoteOn { .. } | StepInputRow::NoteOff { .. }
         );
+        if let Some(done) = self.step_in_pattern(t, &s, &input) {
+            return done.inspect_err(|e| {
+                if note && self.step.is_on() {
+                    let_go(&mut s);
+                    self.step.state = Some(s);
+                }
+                self.step_note(Some(e.message.clone()));
+            });
+        }
+        let back = matches!(input, StepInputRow::DeleteLast);
         let result = self
             .session()
             .step_entry(t.seq, t.lane, s.clone(), input)
             .and_then(|r| {
                 self.step.state = Some(r.state.clone());
+                if r.moved {
+                    self.step.entered.follow(back, r.state.history.len());
+                }
                 if let Some(snap) = r.snapshot {
                     self.apply(snap);
                     self.refresh_selection();

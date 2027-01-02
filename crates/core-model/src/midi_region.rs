@@ -17,6 +17,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 /// four beats.
 pub const SILENCE_GAP: Tick = Tick(4 * PPQ);
 
+/// The refusal of a stored event in a region that holds a pattern.
+pub const NOT_A_HOME: &str = "Patterns hold steps, not notes. Convert it to notes first.";
+
 /// A run of spans with less than the gap between them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GapGroup {
@@ -84,10 +87,11 @@ pub fn owned(take: &Take, region: EventId) -> Vec<EventId> {
 }
 
 /// The region on `take` whose window holds `tick`: the latest start wins,
-/// then the higher id.
+/// then the higher id. Never one with a pattern, which owns no events.
 pub fn owner_at(take: &Take, tick: Tick) -> Option<EventId> {
     take.events
         .range(..=(tick, EventId(u64::MAX)))
+        .filter(|(_, e)| e.pattern().is_none())
         .filter_map(|(_, e)| window(e).map(|w| (e, w)))
         .filter(|(_, (start, end))| *start <= tick && tick < *end)
         .map(|(e, _)| (e.tick, e.id))
@@ -154,6 +158,7 @@ pub fn wrap_loose(
             name: name.clone(),
             loop_count: LoopCount::Count(1),
             fill_cap: None,
+            pattern: None,
         };
         events.push(EventSpec::new(start, body).with_id(id));
     }
@@ -195,6 +200,7 @@ pub fn wrap_groups(track_name: &str, events: &[EventSpec]) -> Vec<(EventSpec, Ve
                 name: name.clone(),
                 loop_count: LoopCount::Count(1),
                 fill_cap: None,
+                pattern: None,
             };
             let owned = g
                 .members
@@ -215,6 +221,15 @@ pub fn has_loose(doc: &Document, seq: SeqId) -> bool {
             .flat_map(|l| l.takes.iter())
             .any(|t| t.events.values().any(loose))
     })
+}
+
+/// Refuses an event whose owner is a region with a pattern.
+pub(crate) fn check_home(d: &Document, e: &Event) -> Result<()> {
+    let owner = e.region.and_then(|id| d.event(id).ok());
+    if owner.is_some_and(|(r, _)| r.pattern().is_some()) {
+        return Err(ModelError::invalid(NOT_A_HOME));
+    }
+    Ok(())
 }
 
 /// Checks an event's owner: it exists, is a MIDI region in the event's
@@ -293,6 +308,7 @@ pub(crate) fn new_region_for(
         name,
         loop_count: LoopCount::Count(1),
         fill_cap: None,
+        pattern: None,
     };
     let spec = EventSpec::new(start, body);
     check_event_fields(d, &spec)?;
@@ -330,6 +346,9 @@ struct Windows {
     sorted: Vec<(Tick, EventId, Tick)>,
     /// Each region's `(start, end)`.
     by_id: BTreeMap<EventId, (Tick, Tick)>,
+    /// The regions with a pattern: they take up their time, and own
+    /// nothing.
+    patterns: BTreeSet<EventId>,
     /// The longest window: no window starting before `t - longest` can
     /// reach `t`.
     longest: Tick,
@@ -351,11 +370,16 @@ impl Windows {
         let mut w = Windows {
             sorted: Vec::new(),
             by_id: BTreeMap::new(),
+            patterns: BTreeSet::new(),
             longest: Tick::ZERO,
             kept: BTreeSet::new(),
         };
         for id in d.regions_on(loc.seq, loc.lane, loc.take) {
-            if let Some((s, x)) = d.event(id).ok().and_then(|(e, _)| window(e)) {
+            let Ok((e, _)) = d.event(id) else { continue };
+            if let Some((s, x)) = window(e) {
+                if e.pattern().is_some() {
+                    w.patterns.insert(id);
+                }
                 w.sorted.push((s, id, x));
                 w.by_id.insert(id, (s, x));
                 w.longest = w.longest.max(x - s);
@@ -384,10 +408,10 @@ impl Windows {
     }
 
     /// [`owner_at`] over these windows: the latest start wins, then the
-    /// higher id.
+    /// higher id, and never one with a pattern.
     fn at(&self, tick: Tick) -> Option<EventId> {
         self.near(tick, tick + Tick(1))
-            .filter(|w| tick < w.2)
+            .filter(|w| tick < w.2 && !self.patterns.contains(&w.1))
             .map(|w| (w.0, w.1))
             .max()
             .map(|(_, id)| id)

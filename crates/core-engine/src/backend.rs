@@ -150,7 +150,8 @@ impl StereoBuf {
 }
 
 /// Transport facts for one block, as of its first frame (plugins read
-/// tempo and position from it).
+/// tempo and position from it). A device block rendered in parts gives each
+/// part its own.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BlockInfo {
     /// The transport is playing.
@@ -161,6 +162,39 @@ pub struct BlockInfo {
     pub beats: f64,
     /// Tempo in beats per minute.
     pub tempo_bpm: f64,
+    /// Device frames since the engine started. It never stands still or
+    /// goes back while the stream runs: it moves while the song is stopped
+    /// and over frames that were not rendered.
+    pub run: u64,
+    /// Host time (nanoseconds) at which the block's first frame is heard.
+    pub host_time_ns: u64,
+    /// The bar line at or before `beats`, in quarter notes.
+    pub bar_start_beats: f64,
+    /// The length of the meter's beat (its denominator) in quarter notes.
+    pub quarters_per_beat: f64,
+    /// The meter's numerator.
+    pub beats_per_bar: u16,
+    /// The position moved since the last block other than by playing: a
+    /// Locate, a Play that starts elsewhere, a changed loop or schedule
+    /// that moved it, or the loop's wrap.
+    pub jumped: bool,
+    /// That jump was only the song's own loop wrapping.
+    pub wrapped: bool,
+    /// How many frames before this block is heard its device input was
+    /// captured: `InputBlock::delay_frames` less the user's trim.
+    pub input_delay: i64,
+    /// Latency of the whole graph in frames.
+    pub graph_latency: u64,
+    /// How many frames after `run` the sound of this place in the song gets
+    /// to the insert that is told this. 0 for instruments.
+    pub arrival: u64,
+    /// How far ahead of what is heard the strip reads its regions on which
+    /// the live audio in this insert's input comes in. 0 without any.
+    pub live_lead: u64,
+    /// How many frames after a key is played on the beat that is heard the
+    /// block is rendered that plays it: the device's buffer and its output
+    /// latency.
+    pub output_delay: u32,
 }
 
 impl Default for BlockInfo {
@@ -170,6 +204,18 @@ impl Default for BlockInfo {
             frame: 0,
             beats: 0.0,
             tempo_bpm: 120.0,
+            run: 0,
+            host_time_ns: 0,
+            bar_start_beats: 0.0,
+            quarters_per_beat: 1.0,
+            beats_per_bar: 4,
+            jumped: false,
+            wrapped: false,
+            input_delay: 0,
+            graph_latency: 0,
+            arrival: 0,
+            live_lead: 0,
+            output_delay: 0,
         }
     }
 }

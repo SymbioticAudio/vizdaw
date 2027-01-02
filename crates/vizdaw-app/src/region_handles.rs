@@ -163,6 +163,9 @@ impl DocumentModel {
         from: Point,
         fine: bool,
     ) -> Option<HandleDrag> {
+        if self.refuse_locked(&[(h.lane.seq, h.lane.lane)]) {
+            return None;
+        }
         self.begin_gesture_from(
             handles::handle_label(h.handle),
             vec![(h.lane.seq, h.lane.lane)],
@@ -201,6 +204,9 @@ impl DocumentModel {
         if hit.handle != RegionHandle::Gain || !m.option {
             return false;
         }
+        if self.refuse_hidden(hit.lane.seq, hit.lane.lane) {
+            return true;
+        }
         if let Some(c) = handles::reset_gain(&hit.row) {
             self.edit(c);
         }
@@ -234,6 +240,9 @@ impl DocumentModel {
         h: RegionHandle,
         pick: FadePick,
     ) -> bool {
+        if self.refuse_hidden(lane.seq, lane.lane) {
+            return false;
+        }
         let events = self.lane_events(lane.seq, lane.lane);
         let Some(row) = events.iter().find(|r| r.id == event) else {
             return false;

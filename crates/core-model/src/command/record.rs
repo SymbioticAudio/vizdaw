@@ -4,19 +4,20 @@
 //! and applied in one step, so it applies whole or not at all.
 
 use super::Report;
+use super::media::{NewMedia, add_file};
 use super::region::split_midi;
 use crate::automation::{AutomationTarget, check_value, target_exists};
-use crate::document::{Document, MediaItem, MediaOrigin};
+use crate::document::{Document, MediaOrigin};
 use crate::error::{ModelError, Result};
 use crate::event::{Event, EventBody, EventSpec, Fade, LoopCount};
 use crate::ids::{AnyId, EventId, LaneId, MediaId, SeqId, TakeId};
 use crate::lane::{Lane, Take};
 use crate::midi_region::{
-    Hearing, bar_ceil, bar_floor, new_region_for, ownable, owned, rehome, set_window,
+    Hearing, bar_ceil, bar_floor, new_region_for, ownable, owned, owner_at, rehome, set_window,
     window as window_of,
 };
-use crate::query::length::{Lengths, fill_stop, loop_ghosts, region_end};
-use crate::rules::{check_event, check_event_fields, check_media_path, check_ticks};
+use crate::query::length::{Lengths, fill_stop, loop_ghosts, next_region_start, region_end};
+use crate::rules::{check_event, check_event_fields, check_ticks};
 use crate::shape::SegmentShape;
 use crate::time::Tick;
 use std::collections::BTreeSet;
@@ -155,20 +156,6 @@ impl RecordPass {
 /// The most takes a pass may add to one lane.
 pub const MAX_PASS_TAKES: usize = 256;
 
-fn check_media(m: &RecordedMedia) -> Result<()> {
-    check_media_path(&m.path)?;
-    if m.sample_rate == 0 || !(1..=2).contains(&m.channels) || m.length_frames == 0 {
-        return Err(ModelError::range("record.media", &m.path));
-    }
-    if m.content_hash.is_empty() || m.name.is_empty() {
-        return Err(ModelError::invalid(format!(
-            "recorded file {} has no hash or name",
-            m.path
-        )));
-    }
-    Ok(())
-}
-
 /// The pass's files with the media IDs the pool gave them.
 struct Files<'a> {
     pass: &'a RecordPass,
@@ -202,7 +189,7 @@ fn region_spec(r: &RecordedRegion, files: &Files<'_>) -> Result<EventSpec> {
 /// Inserts `content` into take `take` (the active one when `None`).
 /// Its MIDI goes into one region over the pass window (MIDI regions
 /// spec, "Recording"): with `merge`, the latest-starting region the
-/// span overlaps, muted and looped ones aside, owns it, when it can grow
+/// span overlaps, muted and looped ones and patterns aside, owns it, when it can grow
 /// to cover it without changing what already plays or holds it as it is;
 /// else one made later that can; else a new region named after the track.
 /// Without a window each event is placed by the insert rule.
@@ -295,24 +282,13 @@ fn region_for(
     if merge {
         // The regions the span overlaps. Not a muted or looped one
         // (owner, 2026-12-23): the notes would be silent, or play in
-        // every repeat.
+        // every repeat. Nor a pattern, which holds no notes.
         let mut under = Vec::new();
         let mut from = start;
         for id in d.regions_on(seq, lane, take) {
             let (e, _) = d.event(id)?;
-            let Some((s, x)) = window_of(e) else { continue };
-            // A loop until the next region is there as far as it repeats.
-            let x = match e.body {
-                EventBody::MidiRegion {
-                    loop_count: LoopCount::Fill,
-                    ..
-                } => {
-                    let l = d.lane(seq, lane)?;
-                    l.take(take)
-                        .and_then(|t| fill_stop(&mut Lengths::default(), d, seq, (l, t), e))
-                        .map_or(x, |stop| stop.max(x))
-                }
-                _ => x,
+            let Some((s, x)) = heard_window(d, seq, lane, take, e)? else {
+                continue;
             };
             if s >= end || start >= x {
                 continue;
@@ -327,7 +303,7 @@ fn region_for(
                 EventBody::MidiRegion {
                     loop_count: LoopCount::Count(1),
                     ..
-                } if !e.mute => under.push((s, id, x)),
+                } if !e.mute && e.pattern().is_none() => under.push((s, id, x)),
                 _ => {}
             }
         }
@@ -356,8 +332,102 @@ fn region_for(
             }
             refused = refused.max(Some(id));
         }
+    } else {
+        // Nor may a new region stop a loop earlier than it did.
+        let mut from = start;
+        for id in d.regions_on(seq, lane, take) {
+            let (e, _) = d.event(id)?;
+            if is_fill(e)
+                && let Some((s, x)) = heard_window(d, seq, lane, take, e)?
+                && s < end
+                && start < x
+            {
+                from = from.min(s);
+            }
+        }
+        start = from;
     }
     new_region_for(d, seq, lane, take, start, end, r).map(Some)
+}
+
+/// Whether `e` is a MIDI region that repeats.
+fn is_looped(e: &Event) -> bool {
+    matches!(e.body, EventBody::MidiRegion { loop_count, .. } if loop_count != LoopCount::Count(1))
+}
+
+/// Whether `e` is a MIDI region that loops until the next region.
+fn is_fill(e: &Event) -> bool {
+    matches!(
+        e.body,
+        EventBody::MidiRegion {
+            loop_count: LoopCount::Fill,
+            ..
+        }
+    )
+}
+
+/// The window of MIDI region `e` on `take`; a loop until the next region is
+/// there as far as it repeats.
+fn heard_window(
+    d: &Document,
+    seq: SeqId,
+    lane: LaneId,
+    take: TakeId,
+    e: &Event,
+) -> Result<Option<(Tick, Tick)>> {
+    let Some((s, x)) = window_of(e) else {
+        return Ok(None);
+    };
+    if !is_fill(e) {
+        return Ok(Some((s, x)));
+    }
+    let l = d.lane(seq, lane)?;
+    let stop = l
+        .take(take)
+        .and_then(|t| fill_stop(&mut Lengths::default(), d, seq, (l, t), e));
+    Ok(Some((s, stop.map_or(x, |stop| stop.max(x)))))
+}
+
+/// The window an overdub needs for notes at `[at, end)` on `lane`'s active
+/// take where a region of their own would stop a loop "until the next
+/// region" earlier than now; `None` where it would not, or where an
+/// ordinary region holds `at` and takes them. A [`RecordPass`] with this
+/// window starts their region with the loop; where such a region is there
+/// already the window begins with it, so that it grows and none is added
+/// for each note.
+pub fn window_over_loop(
+    d: &Document,
+    seq: SeqId,
+    lane: LaneId,
+    (at, end): (Tick, Tick),
+) -> Result<Option<(Tick, Tick)>> {
+    let Some(take) = d.lane(seq, lane)?.active() else {
+        return Ok(None);
+    };
+    if owner_at(take, at).is_some() {
+        return Ok(None);
+    }
+    let start = bar_floor(&d.sequence(seq)?.meter, at);
+    let mut from = None;
+    for id in d.regions_on(seq, lane, take.id) {
+        let (e, _) = d.event(id)?;
+        if is_fill(e)
+            && let Some((s, x)) = heard_window(d, seq, lane, take.id, e)?
+            && s < start
+            && start < x
+        {
+            from = Some(from.map_or(s, |f: Tick| f.min(s)));
+        }
+    }
+    let Some(from) = from else {
+        return Ok(None);
+    };
+    let mut joins = false;
+    for id in d.regions_on(seq, lane, take.id) {
+        let (e, _) = d.event(id)?;
+        joins |= e.tick == from && !e.mute && !is_looped(e) && e.pattern().is_none();
+    }
+    Ok(Some((if joins { from } else { at }, end)))
 }
 
 /// Whether growing region `id` on `take` to `[start, end)` changes what
@@ -419,7 +489,16 @@ fn growing_is_heard(
 /// times as the whole ones that played, and a last pass cut short by the
 /// stop a plain region cut there. What plays and the song's length do
 /// not change; the plain region is then split and cleared as any region
-/// is. Nothing for a region that plays once or that the range misses.
+/// is. Nothing for a region that plays once or that the range misses; but
+/// an "Until next region" loop whose next region starts where the range
+/// does gets the count it played, as that region goes.
+///
+/// A pattern starts again in each pass, so each pass the range meets
+/// becomes a region of its own. `(a, b)` is one of the ranges in `clear`.
+/// When whole passes of an "Until next region" pattern are left, the last
+/// piece still loops until that region, unless a range covers its start or
+/// another loop that starts at or before this one is still there.
+#[allow(clippy::too_many_arguments)]
 fn unroll_loop(
     d: &mut Document,
     seq: SeqId,
@@ -427,6 +506,7 @@ fn unroll_loop(
     take: TakeId,
     id: EventId,
     (a, b): (Tick, Tick),
+    clear: &[(Tick, Tick)],
     r: &mut Report,
 ) -> Result<()> {
     let (src, _) = d.event(id)?;
@@ -436,6 +516,7 @@ fn unroll_loop(
         name,
         loop_count,
         fill_cap,
+        pattern,
     } = &src.body
     else {
         return Ok(());
@@ -457,7 +538,16 @@ fn unroll_loop(
                 .max(s + l)
         }
     };
-    if a >= stop || b <= s {
+    // The region a loop until the next region stops at.
+    let next = if is_fill(&src) {
+        let t = d.lane(seq, lane)?.take(take);
+        t.and_then(|t| next_region_start(t, &src))
+    } else {
+        None
+    };
+    // A range that starts right there takes that region away.
+    let loses_its_stop = a == stop && next == Some(a);
+    if (a >= stop && !loses_its_stop) || b <= s {
         return Ok(());
     }
     // How far it counted when another "Until next region" loop took its
@@ -474,6 +564,22 @@ fn unroll_loop(
     let passes = (stop - s).0.saturating_add(l.0 - 1) / l.0;
     let first = ((a - s).0.max(0) / l.0).max(1);
     let last = ((b - s).0.saturating_add(l.0 - 1) / l.0 - 1).min(passes - 1);
+    // Whether what is left of a pattern, from `rest` on, may go on looping
+    // until that region: a range may take it away, and the pieces of
+    // another loop that is still there may come before it.
+    let still_fills = pattern.is_some()
+        && next.is_some_and(|n| !clear.iter().any(|(a, b)| *a <= n && n < *b))
+        && {
+            let rest = s + l.times(last + 1);
+            let lane_ref = d.lane(seq, lane)?;
+            let place = lane_ref.take(take).map(|t| (lane_ref, t));
+            !d.regions_on(seq, lane, take).any(|o| {
+                o != id
+                    && d.event(o).is_ok_and(|(e, _)| {
+                        e.tick <= s && is_looped(e) && region_end(place, e) > Some(rest)
+                    })
+            })
+        };
     // The window's events, the ones every pass plays.
     let members = {
         let t = d
@@ -503,6 +609,8 @@ fn unroll_loop(
                 name: name.clone(),
                 loop_count: lc,
                 fill_cap: cap_at.map(|c| c - at),
+                // Each piece starts where a pass does.
+                pattern: pattern.clone(),
             },
         };
         check_event_fields(d, &e.spec())?;
@@ -531,8 +639,18 @@ fn unroll_loop(
         Ok::<Vec<EventId>, ModelError>(ids)
     };
     let mut made = Vec::new();
-    // The passes the range meets, as one plain region.
-    if last >= first {
+    if pattern.is_some() {
+        // The passes the range meets, each as a region. Those between the
+        // first and the last lie inside it, where nothing is left.
+        for j in BTreeSet::from([first, last]) {
+            let at = s + l.times(j);
+            let end = (at + l).min(stop);
+            if last >= first && !(a <= at && end <= b) {
+                made.push(region(d, at, end - at, LoopCount::Count(1))?);
+            }
+        }
+    } else if last >= first {
+        // The passes the range meets, as one plain region.
         let at = s + l.times(first);
         let end = (s + l.times(last + 1)).min(stop);
         let m = region(d, at, end - at, LoopCount::Count(1))?;
@@ -545,16 +663,19 @@ fn unroll_loop(
     // The whole passes after them, as a region looping that many times,
     // then a last pass cut short by the loop's stop as a plain region cut
     // there: exactly what played, however the stop moves later (a Fill
-    // loop never keeps looping here, so nothing grows the song).
+    // loop of notes never keeps looping here, so nothing grows the song).
     let whole = (stop - s).0 / l.0;
-    if last + 1 < whole {
+    let fills = still_fills && last + 1 < whole;
+    if fills {
+        made.push(region(d, s + l.times(last + 1), l, LoopCount::Fill)?);
+    } else if last + 1 < whole {
         let n = u32::try_from(whole - 1 - last).unwrap_or(u32::MAX);
         let x = region(d, s + l.times(last + 1), l, LoopCount::Count(n))?;
         made.push(x);
         made.extend(copy(d, x, l.times(last + 1), None)?);
     }
     let tail = s + l.times(whole.max(last + 1));
-    if tail < stop {
+    if tail < stop && !fills {
         let x = region(d, tail, stop - tail, LoopCount::Count(1))?;
         made.push(x);
         made.extend(copy(d, x, tail - s, Some(stop))?);
@@ -600,9 +721,15 @@ fn clear_ranges(
             })
             .collect()
     };
-    for &(a, b) in clear {
-        for id in d.regions_on(seq, lane, take).collect::<Vec<_>>() {
-            unroll_loop(d, seq, lane, take, id, (a, b), r)?;
+    // The loops until the next region first: the pieces of another loop
+    // could be that region.
+    for fills in [true, false] {
+        for &(a, b) in clear {
+            for id in d.regions_on(seq, lane, take).collect::<Vec<_>>() {
+                if is_fill(d.event(id)?.0) == fills {
+                    unroll_loop(d, seq, lane, take, id, (a, b), clear, r)?;
+                }
+            }
         }
     }
     for &(a, b) in clear {
@@ -669,30 +796,16 @@ fn clear_ranges(
 pub(crate) fn apply(d: &mut Document, pass: &RecordPass, r: &mut Report) -> Result<()> {
     let mut ids = Vec::with_capacity(pass.media.len());
     for m in &pass.media {
-        check_media(m)?;
-        // Media paths are write-once: a path names one audio.
-        if d.media().values().any(|i| i.path == m.path) {
-            return Err(ModelError::invalid(format!(
-                "media path {} is already in the pool",
-                m.path
-            )));
-        }
-        let id = d.counters_mut().alloc_media();
-        d.media_mut().insert(
-            id,
-            MediaItem {
-                id,
-                path: m.path.clone(),
-                sample_rate: m.sample_rate,
-                channels: m.channels,
-                length_frames: m.length_frames,
-                content_hash: Some(m.content_hash.clone()),
-                name: m.name.clone(),
-                origin: MediaOrigin::Recorded { pass: m.pass },
-            },
-        );
-        r.created.push(AnyId::Media(id));
-        ids.push(id);
+        let file = NewMedia {
+            path: m.path.clone(),
+            sample_rate: m.sample_rate,
+            channels: m.channels,
+            length_frames: m.length_frames,
+            content_hash: m.content_hash.clone(),
+            name: m.name.clone(),
+        };
+        let origin = MediaOrigin::Recorded { pass: m.pass };
+        ids.push(add_file(d, &file, origin, r)?);
     }
     let files = Files { pass, ids: &ids };
     for l in &pass.lanes {
@@ -780,13 +893,18 @@ pub(crate) fn check_write(d: &Document, w: &AutomationWrite) -> Result<()> {
 /// A new lane is not soloed (owner ruling 2026-10-29): under another
 /// lane's solo it is silent until the solo clears.
 /// Automation inside referenced sequences is left: their lanes cannot
-/// record (spec Ruling 15).
+/// record (spec Ruling 15). Refused when a locked track keeps it from
+/// being written ([`crate::lock::blocks_automation`]).
 pub(crate) fn write_automation(
     d: &mut Document,
     w: &AutomationWrite,
     r: &mut Report,
 ) -> Result<()> {
     check_write(d, w)?;
+    // A new lane for the points would leave the locked track as it was.
+    if let Some(name) = crate::lock::blocks_automation(d, w.seq, w.target) {
+        return Err(ModelError::TrackLocked { name });
+    }
     let is_target =
         |b: &EventBody| matches!(b, EventBody::Automation { target, .. } if *target == w.target);
     let mut first: Option<LaneId> = None;

@@ -41,8 +41,13 @@ pub const DIALOG_COMMANDS: &[&str] = &[
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RelayStep {
     /// A registry command; `programmatic`: caused by `surface.inject` or
-    /// `midi.inject`.
-    Command { id: String, programmatic: bool },
+    /// `midi.inject`; `host_time_ns`: when a learned MIDI message came, on
+    /// the host clock.
+    Command {
+        id: String,
+        programmatic: bool,
+        host_time_ns: Option<u64>,
+    },
     /// Select this strip.
     Select(u64),
     /// Toggle the arm of the input track of the strip's path (`None`: a
@@ -69,6 +74,9 @@ pub struct SurfaceCommand {
     /// window also sets surface-acting around a programmatic command, as
     /// Swift's `acting(m) { quietly(id) }`, `M/SurfaceRelay.swift:70`.)
     pub bypass: bool,
+    /// When a learned MIDI message came, on the host clock: a looper's
+    /// press counts from then, not from the tick that runs it.
+    pub host_time_ns: Option<u64>,
 }
 
 impl SurfaceCommand {
@@ -77,6 +85,7 @@ impl SurfaceCommand {
             id: id.to_owned(),
             programmatic,
             bypass: !programmatic && !DIALOG_COMMANDS.contains(&id),
+            host_time_ns: None,
         }
     }
 }
@@ -101,9 +110,15 @@ impl SurfaceRelay {
                 steps.push(l);
             }
             match e {
-                SurfaceEventRow::Command { id, programmatic } => {
-                    steps.push(RelayStep::Command { id, programmatic });
-                }
+                SurfaceEventRow::Command {
+                    id,
+                    programmatic,
+                    host_time_ns,
+                } => steps.push(RelayStep::Command {
+                    id,
+                    programmatic,
+                    host_time_ns,
+                }),
                 SurfaceEventRow::Select { strip } => steps.push(RelayStep::Select(strip)),
                 SurfaceEventRow::Arm { path, .. } => steps.push(RelayStep::Arm(path)),
                 SurfaceEventRow::CountIn => steps.push(RelayStep::CountIn),
@@ -181,8 +196,15 @@ impl crate::DocumentModel {
     /// window to run (`M/SurfaceRelay.swift:66-89`).
     pub fn apply_surface_step(&mut self, step: RelayStep) -> Option<SurfaceCommand> {
         match step {
-            RelayStep::Command { id, programmatic } => {
-                return Some(SurfaceCommand::new(&id, programmatic));
+            RelayStep::Command {
+                id,
+                programmatic,
+                host_time_ns,
+            } => {
+                return Some(SurfaceCommand {
+                    host_time_ns,
+                    ..SurfaceCommand::new(&id, programmatic)
+                });
             }
             RelayStep::Select(strip) => self.set_selected_strips([strip].into()),
             RelayStep::Arm(path) => self.surface_arm(path),

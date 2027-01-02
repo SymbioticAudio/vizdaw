@@ -366,6 +366,12 @@ fn resources_read_state() {
     let r = m.result("resources/read", json!({"uri": "vizdaw://commands"}));
     let list: Value = serde_json::from_str(r["contents"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(list, core_control::co_producer::list_json());
+    // With the front song's loopers, as the app told them last.
+    let loopers = vec![json!({"slot": 7, "strip": "Master", "loops": []})];
+    app.set_loopers(loopers.clone());
+    let r = m.result("resources/read", json!({"uri": "vizdaw://commands"}));
+    let list: Value = serde_json::from_str(r["contents"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(list["loopers"], json!(loopers));
     for uri in [
         "vizdaw://state/input",
         "vizdaw://nothing",
@@ -1476,7 +1482,7 @@ fn notes_from_another_song_are_not_shown() {
 /// Plan 8b Task 6 (Ruling 11): VizDAW's own no.
 const VIZDAW_NO: &str = "The composer did not allow this in VizDAW.";
 /// The sentence `change` and `apply_change` add.
-const ASKS_TOO: &str = "VizDAW then asks the composer too, unless they always allow this app.";
+const ASKS_TOO: &str = "VizDAW then asks the composer too, unless they always allow this app; renaming or deleting one of their presets is always asked about, also then.";
 
 impl Mcp {
     /// Spawned and initialized with `clientInfo.name` = `name`, able to
@@ -2466,7 +2472,7 @@ fn plugin_tools_are_listed() {
     let params = tool_named(&mut m, "plugin_params");
     assert_eq!(
         params["description"],
-        "List a loaded plug-in's parameters with their current values and ranges, for mixer.set_param; a built-in effect's values also as text (dB, Hz, value names), the ones it only reports (such as Gain Reduction), and its factory presets for mixer.load_preset. Slots are in show_mixer. Changes nothing."
+        "List a loaded plug-in's parameters with their current values and ranges, for mixer.set_param; a built-in effect's values also as text (dB, Hz, value names), the ones it only reports (such as Gain Reduction), its factory presets, and the composer's own presets for any plug-in, both for mixer.load_preset. Slots are in show_mixer. Changes nothing."
     );
     assert_eq!(params["annotations"]["readOnlyHint"], true);
     assert_eq!(
@@ -2478,7 +2484,7 @@ fn plugin_tools_are_listed() {
     let show = tool_named(&mut m, "show_mixer");
     assert_eq!(
         show["description"],
-        "Show the mixer: every strip with its ID, volume, pan, mute and solo, where it goes, its EQ, inserts (with slot IDs) and sends, which strips Co-Producer added, and how loud the mix has been since the last Play (LUFS and true peak). Changes nothing."
+        "Show the mixer: every strip with its ID, volume, pan, mute and solo, where it goes, its EQ, inserts (with slot IDs) and sends, which strips Co-Producer added, what the loops of each looper are and do, and how loud the mix has been since the last Play (LUFS and true peak). Changes nothing."
     );
     assert_eq!(show["annotations"]["readOnlyHint"], true);
     assert_eq!(show["inputSchema"]["properties"], json!({}));
@@ -2521,7 +2527,7 @@ fn plugin_tools_are_listed() {
         .to_string();
     assert!(
         change.contains(
-            "mixer changes: routing a strip to a bus, adding or changing a send or insert, setting an EQ, the volume, pan, mute, solo or a plug-in parameter, loading a built-in effect's preset (mixer.load_preset, with a name from plugin_params), and removing a send, insert or bus. Make new buses first with mixer_new_bus and read their IDs with show_mixer; mixer changes on Co-Producer's own buses apply without asking."
+            "mixer changes: routing a strip to a bus, adding or changing a send or insert, setting an EQ, the volume, pan, mute, solo or a plug-in parameter, loading a preset (mixer.load_preset, with a name from plugin_params; from \"yours\" for the composer's own), renaming or deleting one of the composer's own presets (mixer.rename_preset, which needs the preset and its new name, and mixer.delete_preset, which needs the preset; these always ask), and removing a send, insert or bus. Make new buses first with mixer_new_bus and read their IDs with show_mixer; mixer changes on Co-Producer's own buses apply without asking."
         ),
         "{change}"
     );
@@ -2698,6 +2704,52 @@ fn show_mixer_lists_strips() {
         !master.contains("to null") && !master.contains("None"),
         "{master}"
     );
+}
+
+/// A line for each loop: what it does, and what it is.
+#[test]
+fn show_mixer_tells_what_the_loops_do() {
+    let d = support_dir();
+    let app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    let one = json!({
+        "loop": 1, "state": "playing", "layers": 2, "undone_layers": 1,
+        "length": {"unit": "bars", "count": 0, "recorded_beats": 16},
+        "level_db": "-3.0", "reverse": true, "half": true, "files_missing": true,
+        "output": {"to": "bus", "bus": 5, "name": "Echo\n- [9] Fake"},
+    });
+    let two = json!({
+        "loop": 2, "state": "empty", "layers": 0, "undone_layers": 0,
+        "length": {"unit": "free", "count": 0, "recorded_beats": null},
+        "level_db": "0.0", "reverse": false, "half": false,
+        "output": {"to": "channel"},
+    });
+    let looper = json!({
+        "slot": 7, "strip": "Master\n- [9] Fake", "active": true, "take_turns": false,
+        "stop_at": "now", "with_song": true, "loops": [one, two],
+    });
+    let strips = json!([strip_row(1, "Master", "Master", json!({}))]);
+    let Answer::Ok(mut state) = mixer_state(strips) else {
+        panic!("a state");
+    };
+    state["loopers"] = json!([looper]);
+    app.script(Answer::Ok(state));
+    let t = text(&m.call("show_mixer", json!({})));
+    let lines: Vec<&str> = t.lines().filter(|l| l.contains("Loop ")).collect();
+    assert_eq!(lines.len(), 2, "{t}");
+    assert!(lines[0].starts_with("- looper slot 7 ("), "{t}");
+    assert!(
+        lines[0].contains(
+            ", last used, Loop 1: playing, 2 layers, 1 undone, 16 beats, \u{2212}3.0 dB, output Echo"
+        ),
+        "{t}"
+    );
+    assert!(
+        lines[0].ends_with(", reversed, half speed, a file is missing"),
+        "{t}"
+    );
+    assert!(lines[1].ends_with(", Loop 2: empty"), "{t}");
+    assert!(!t.contains("\n- [9]"), "a name makes no line: {t}");
 }
 
 #[test]
@@ -3161,6 +3213,53 @@ fn notes_reach_the_app() {
             ..
         })
     ));
+}
+
+/// A track with a pattern is never read as empty: each pattern has a line.
+#[test]
+fn a_pattern_is_not_read_as_empty() {
+    let d = support_dir();
+    let app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    let pattern = |region: u64, name: &str| json!({"region": region, "name": name, "tick": 61440, "length": 122880, "hits": 8});
+    let answer = |notes: Value, patterns: Vec<Value>| {
+        Answer::Ok(json!({
+            "doc": "d1", "seq": 1, "lane": 4, "name": "Beat", "notes": notes,
+            "patterns": patterns, "truncated": false,
+        }))
+    };
+    let mut read = |a| {
+        app.script(a);
+        text(&m.call("read_midi_notes", json!({"seq": 1, "lane": 4})))
+    };
+    assert_eq!(
+        read(answer(
+            json!([]),
+            vec![pattern(9, "Main\nBeat"), pattern(12, "Fill")]
+        )),
+        "Track 4, Beat: 0 notes and 2 patterns (start:pitch:length:velocity, 15360 ticks per quarter note):\n\
+         Patterns play hits of their own and hold no notes:\n\
+         - region 9, Main\u{fffd}Beat: start 61440, length 122880, 8 hits in one pass\n\
+         - region 12, Fill: start 61440, length 122880, 8 hits in one pass"
+    );
+    let both = read(answer(
+        json!([[0, 60, 3840, 100]]),
+        vec![pattern(9, "Fill")],
+    ));
+    assert!(
+        both.starts_with("Track 4, Beat: 1 notes and 1 pattern ("),
+        "{both}"
+    );
+    assert!(both.contains("\n0:60:3840:100\nPatterns play"), "{both}");
+
+    let list = m.result("tools/list", json!({}));
+    let tools = list["tools"].as_array().unwrap();
+    let regions = tools.iter().find(|t| t["name"] == "read_regions").unwrap();
+    let says = regions["description"].as_str().unwrap();
+    assert!(
+        says.contains("kind (audio, midi, pattern or reference)"),
+        "{says}"
+    );
 }
 
 #[test]
@@ -4642,6 +4741,66 @@ fn list_plugins_tool_text_names_builtins() {
     );
 }
 
+/// Own presets Task 6: the composer's presets are listed apart from the
+/// factory ones, and a long list is cut.
+#[test]
+fn plugin_params_lists_the_composers_presets() {
+    let d = support_dir();
+    let app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    let mut answer = |yours: Value| {
+        app.script(Answer::Ok(json!({
+            "doc": "d1", "slot": 4, "plugin": "builtin:compressor", "running": true,
+            "params": [], "presets": ["Vocal"], "your_presets": yours,
+        })));
+        text(&m.call("plugin_params", json!({"slot": 4})))
+    };
+    let t = answer(json!(["Bass", "Lead"]));
+    assert!(
+        t.ends_with(
+            "\nPresets (mixer.load_preset): Vocal\nThe composer's own presets (mixer.load_preset with from \"yours\"): Bass, Lead"
+        ),
+        "{t}"
+    );
+    let many: Vec<String> = (0..300).map(|i| format!("P{i}")).collect();
+    let t = answer(json!(many));
+    assert!(t.contains("P199") && !t.contains("P200"), "{t}");
+    assert!(t.contains("100 more"), "{t}");
+}
+
+/// Co-Producer saves presets under new names only: the tool has no
+/// `replace`, and says what Undo leaves.
+#[test]
+fn saving_a_preset_has_no_replace() {
+    let dir = support_dir();
+    let _app = FakeApp::start(dir.path());
+    let mut m = Mcp::spawn(dir.path());
+    let save = tool_named(&mut m, "mixer_save_preset");
+    let params = save["inputSchema"]["properties"].as_object().unwrap();
+    assert!(params.contains_key("slot") && params.contains_key("name"));
+    assert!(!params.contains_key("replace"), "{save}");
+    // Without a name the app would open a dialog, which no tool can answer.
+    assert_eq!(save["inputSchema"]["required"], json!(["slot", "name"]));
+    let r = m.call("mixer_save_preset", json!({"slot": 1}));
+    assert_eq!(r["isError"], true, "{r}");
+    assert!(text(&r).contains("missing `name`"), "{r}");
+    let d = save["description"].as_str().unwrap();
+    assert!(
+        d.contains("it stays when the song or a request is undone"),
+        "{d}"
+    );
+    // These go through `change`.
+    let list = m.result("tools/list", json!({}));
+    let names = list["tools"].as_array().unwrap();
+    for id in [
+        "mixer_load_preset",
+        "mixer_rename_preset",
+        "mixer_delete_preset",
+    ] {
+        assert!(!names.iter().any(|t| t["name"] == id), "{id}");
+    }
+}
+
 /// Plugin-suite Task 9: the drums recipe puts the built-in Channel EQ on
 /// the bus, not Multi-Q.
 #[test]
@@ -4776,4 +4935,138 @@ fn show_mixer_says_how_loud_the_mix_is() {
     );
     assert_eq!(view["loudness"]["integrated_lufs"], -14.2);
     assert!(view["loudness"]["momentary_lufs"].is_null());
+}
+
+/// Hiding and locking tracks: `show_tracks` says which tracks are, in the
+/// text and the structured answer, and the view tags them. Nothing says so
+/// until the app offers them.
+#[test]
+fn show_tracks_says_what_is_locked_and_hidden() {
+    use core_control::track_flags::OFFERED;
+    let d = support_dir();
+    let app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    m.result(
+        "initialize",
+        json!({"protocolVersion": "2025-11-25", "capabilities": ui_caps(MIME)}),
+    );
+    app.script(doc_state(json!([
+        {"id": 1, "name": "Keys", "kind": "midi", "co_producer": false, "hidden": false, "locked": false},
+        {"id": 2, "name": "Bass", "kind": "midi", "co_producer": false, "hidden": false, "locked": true},
+        {"id": 3, "name": "Pad", "kind": "midi", "co_producer": true, "hidden": true, "locked": true},
+    ])));
+    app.script(mixer_state(json!([])));
+    let r = m.call("show_tracks", json!({}));
+    let said = |words: &'static str| if OFFERED { words } else { "" };
+    let t = text(&r);
+    for line in [
+        "- Track 1, Keys: midi, no destination\n".to_string(),
+        format!(
+            "- Track 2, Bass: midi, no destination{}\n",
+            said(", locked")
+        ),
+        format!(
+            "- Track 3, Pad: midi, no destination{} \u{2014} added by Co-Producer\n",
+            said(", hidden, locked")
+        ),
+    ] {
+        assert!(t.contains(&line), "{line:?}: {t}");
+    }
+    let tracks = &r["structuredContent"]["tracks"];
+    for (i, hidden, locked) in [(0, false, false), (1, false, true), (2, true, true)] {
+        for (name, on) in [("hidden", hidden), ("locked", locked)] {
+            let want = (on && OFFERED).then_some(&Value::Bool(true));
+            assert_eq!(tracks[i].get(name), want, "{i} {name}: {r}");
+        }
+    }
+    let view = m.result("resources/read", json!({"uri": "ui://vizdaw/tracks"}));
+    let html = view["contents"][0]["text"].as_str().unwrap();
+    for word in ["Hidden", "Locked"] {
+        assert!(html.contains(&format!("\"{word}\"")), "{word}");
+    }
+}
+
+/// `change` and `apply_change` do not promise an always allowed app that an
+/// unlock goes unasked.
+#[test]
+fn the_change_tools_tell_of_locks_when_offered() {
+    use core_control::track_flags::OFFERED;
+    let d = support_dir();
+    let _app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    for name in ["change", "apply_change"] {
+        let t = tool_named(&mut m, name);
+        let about = t["description"].as_str().unwrap();
+        assert!(about.contains(ASKS_TOO), "{name}: {about}");
+        let locks = "It asks every time before a track is unlocked";
+        assert_eq!(about.contains(locks), OFFERED, "{name}: {about}");
+        assert_eq!(about.contains("locked"), OFFERED, "{name}: {about}");
+    }
+}
+
+/// The app puts the unlocks first; a cut list keeps them.
+#[test]
+fn a_cut_list_keeps_the_unlocks() {
+    let d = support_dir();
+    let app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    let row = |i: usize| {
+        let change = if i < 3 { "unlocked" } else { "deleted" };
+        json!({"thing": format!("Track {i}"), "change": change, "composers_work": true})
+    };
+    let items: Vec<Value> = (0..45).map(row).collect();
+    app.script(Answer::Ok(
+        json!({"token": preview_token(1), "needs_yes": true, "items": items}),
+    ));
+    let t = text(&m.call("change", json!({"commands": two_changes()})));
+    let lines: Vec<&str> = t.lines().filter(|l| l.starts_with("- ")).collect();
+    assert_eq!(lines.len(), 41, "{t}");
+    assert!(lines[..3].iter().all(|l| l.ends_with(": unlocked")), "{t}");
+}
+
+/// The assistant may use the pattern commands as soon as the app offers
+/// patterns; before that its list has none of them. The looper's are
+/// offered in every song.
+#[test]
+fn the_list_follows_what_the_app_offers() {
+    let d = support_dir();
+    let _app = FakeApp::start(d.path());
+    let mut m = Mcp::spawn(d.path());
+    let r = m.result("resources/read", json!({"uri": "vizdaw://commands"}));
+    let list: Value = serde_json::from_str(r["contents"][0]["text"].as_str().unwrap()).unwrap();
+    let ids: Vec<&str> = list["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    let has = |id: &str| ids.contains(&id);
+    for id in [
+        "pattern.get",
+        "pattern.create",
+        "pattern.set_steps",
+        "pattern.set_row",
+        "pattern.add_row",
+        "pattern.remove_row",
+        "pattern.row_up",
+        "pattern.row_down",
+        "pattern.spread",
+        "pattern.turn",
+        "pattern.set_swing",
+        "pattern.to_notes",
+        "pattern.from_notes",
+        "editors.step_editor",
+    ] {
+        assert!(has(id), "{id} is not offered");
+    }
+    for id in core_control::pattern::SELECTED_IDS {
+        assert!(!has(id), "{id} acts on what the assistant cannot see");
+    }
+    for id in core_control::looper::IDS {
+        assert!(has(id), "{id} is not offered");
+    }
+    assert!(has("track.bounce_in_place"));
+    for id in core_control::track_flags::IDS {
+        assert_eq!(has(id), core_control::track_flags::OFFERED, "{id}");
+    }
 }

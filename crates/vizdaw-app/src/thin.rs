@@ -58,7 +58,7 @@ struct Chosen {
 impl DocumentModel {
     /// The points Thin Automation acts on.
     fn thin_points(&self) -> Vec<Chosen> {
-        let selection = self.selection();
+        let selection = self.acted_selection();
         let chosen: HashSet<u64> = selection.events.iter().copied().collect();
         if !chosen.is_empty() {
             let mut seqs: Vec<u64> = selection.lanes.iter().map(|l| l.seq).collect();

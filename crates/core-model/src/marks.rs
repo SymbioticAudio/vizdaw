@@ -15,6 +15,7 @@ use crate::error::Result;
 use crate::ids::{AnyId, DestId, GroupId, LaneId, PluginInstanceId, SeqId, StripId, VcaId};
 use crate::lane::Lane;
 use crate::mixer::{PluginSlot, Strip, StripKind};
+use crate::query::routing::strip_for;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What a marked track's or strip's name ends with.
@@ -25,17 +26,7 @@ pub const SUFFIX: &str = " (Co-Producer)";
 /// destination; else the built-in synth's strip.
 pub fn lane_strip(doc: &Document, lane: LaneId) -> Option<StripId> {
     let l = doc.sequences().values().find_map(|s| s.lane(lane))?;
-    let m = doc.mixer();
-    if let Some(p) = l.audio_out {
-        return m.find_kind(StripKind::AudioPath(p));
-    }
-    let dest = l.midi_dest?;
-    let d = doc.instruments().get(&dest)?;
-    match &d.kind {
-        DestKind::PluginInstrument { .. } => m.find_kind(StripKind::Instrument(dest)),
-        k if k.is_external() => None,
-        _ => m.find_kind(StripKind::BuiltinSynth),
-    }
+    strip_for(doc, l.midi_dest, l.audio_out)
 }
 
 /// What a lane or strip becomes: its mark, and its name when that changes.
@@ -96,11 +87,8 @@ fn settle_lanes(before: &Document, after: &mut Document, acting: bool, copied: &
             .unwrap_or_default();
         for l in &s.lanes {
             // A lane moved in from another sequence is not new.
-            let o = old
-                .get(&l.id)
-                .copied()
-                .or_else(|| find_lane(before, l.id))
-                .map(|o| (o.name.as_str(), o.co_producer));
+            let was = old.get(&l.id).copied().or_else(|| find_lane(before, l.id));
+            let o = was.map(|o| (o.name.as_str(), o.co_producer));
             let (marked, name) = match (o, sources.get(&l.id)) {
                 (None, Some(src)) => {
                     // The source's mark is as it was before the step.
@@ -113,6 +101,8 @@ fn settle_lanes(before: &Document, after: &mut Document, acting: bool, copied: &
                 }
                 _ => settled(o, &l.name, l.co_producer, acting),
             };
+            // The lock's check has run: a locked track keeps its name.
+            let name = name.filter(|_| !was.is_some_and(|o| o.locked));
             if marked != l.co_producer || name.is_some() {
                 changes.push((seq, l.id, marked, name));
             }

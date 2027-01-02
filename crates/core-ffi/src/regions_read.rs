@@ -75,8 +75,8 @@ pub struct RegionReadRow {
     /// reference's loop count, 0 for until the next region (a reference:
     /// fill).
     pub loop_count: u32,
-    /// The events a MIDI region holds, hidden ones included; 0 for the
-    /// others.
+    /// The events a MIDI region holds, hidden ones included; the hits of a
+    /// pattern's one pass, muted ones included; 0 for the others.
     pub events: u64,
 }
 
@@ -214,11 +214,17 @@ pub fn regions_of(
                 EventBody::MidiRegion {
                     length, loop_count, ..
                 } => {
-                    let held = take.events.values().filter(|o| o.region == Some(e.id));
+                    let (kind, events) = match e.pattern() {
+                        Some(p) => ("pattern", p.hit_count(*length)),
+                        None => {
+                            let held = take.events.values().filter(|o| o.region == Some(e.id));
+                            ("midi", held.count() as u64)
+                        }
+                    };
                     rows.push(RegionReadRow {
                         event: e.id.0,
                         lane: l.id.0,
-                        kind: "midi".into(),
+                        kind: kind.into(),
                         name: region_name(doc, e),
                         media: None,
                         tick: e.tick.0,
@@ -232,7 +238,7 @@ pub fn regions_of(
                         reference: None,
                         mute: e.mute,
                         loop_count: loops(loop_count),
-                        events: held.count() as u64,
+                        events,
                     });
                 }
                 EventBody::Reference {
