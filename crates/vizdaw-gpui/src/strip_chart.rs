@@ -47,6 +47,7 @@ use vizdaw_app::arrangement::{
 use vizdaw_app::automation_lane::{LanePoint, LaneView, ShapeMenu, curve_path, tempo_map_of};
 use vizdaw_app::editor::{DetailEditorKind, DetailSlot, DetailState, EditorTarget, PaneView};
 use vizdaw_app::list::PitchName;
+use vizdaw_app::pattern_hits::PATTERNS_NOT_LISTED;
 use vizdaw_app::position::Bbu;
 use vizdaw_app::select_modify::WaveKind;
 use vizdaw_app::strip_chart::{
@@ -449,6 +450,11 @@ impl StripChart {
         }
     }
 
+    /// Whether a menu of it is open: what [`Self::close_menu`] closes.
+    pub(crate) fn menu_open(&self) -> bool {
+        self.menu.is_some() || self.modify.is_some()
+    }
+
     /// Closes the bar's menu; false when none was open.
     pub(crate) fn close_menu(&mut self) -> bool {
         self.menu_path.clear();
@@ -553,6 +559,8 @@ pub struct StripChartState {
     /// the sequence's tracks.
     tracks: Option<(String, Vec<(u64, String)>)>,
     lane: Option<(u64, u64)>,
+    /// A pattern in range is left out: the chart says so.
+    leaves_patterns: bool,
     /// The playhead's tick, when the transport is on the chart's sequence.
     playhead: Option<f64>,
     playing: bool,
@@ -646,6 +654,7 @@ impl StripChartState {
                 .map(|s| (s.compress, settings.shape == ShapeKind::Free)),
             tracks,
             lane,
+            leaves_patterns: doc.strip_leaves_patterns(slot),
             playhead,
             playing,
             tempo,
@@ -678,7 +687,9 @@ pub(crate) fn render(
     cx: &mut Context<DocumentWindow>,
 ) -> AnyElement {
     let bar = bar(chart, &state, &mut scope.container(), window, cx);
+    let leaves_patterns = state.leaves_patterns;
     let body = body(chart, state, &mut scope.container(), cx);
+    let note = leaves_patterns.then(|| detail_pane::patterns_note(PATTERNS_NOT_LISTED, scope));
     div()
         .flex()
         .flex_col()
@@ -686,6 +697,7 @@ pub(crate) fn render(
         .min_h_0()
         .min_w_0()
         .child(bar)
+        .children(note)
         .child(detail_pane::divider())
         .child(body)
         .into_any_element()
@@ -1459,6 +1471,33 @@ impl DocumentWindow {
         }
     }
 
+    /// While drawing: a bend whose track was locked meanwhile ends after
+    /// the draw, and the status line says why.
+    pub(crate) fn chart_check_bend(&mut self, slot: ChartSlot, cx: &mut Context<Self>) {
+        let c = self.strip_chart(slot);
+        if c.bend.is_none() || !c.moved {
+            return;
+        }
+        let locked = self.read_model(cx, |d| d.strip_bend_locked(slot));
+        if locked != Some(true) {
+            return;
+        }
+        let weak = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            weak.update(cx, |this, cx| {
+                // Released, or ended by an earlier draw.
+                if this.strip_chart(slot).bend.is_none() {
+                    return;
+                }
+                if this.with_model(cx, |d| d.strip_bend_refused(slot)) == Some(true) {
+                    this.chart_mut(slot).drop_press();
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+    }
+
     /// Drops `slot`'s press and cancels its stroke (no undo step).
     fn end_chart_stroke(&mut self, slot: ChartSlot, cx: &mut Context<Self>) {
         let pressed = self.chart_mut(slot).drop_press();
@@ -1684,9 +1723,17 @@ impl DocumentWindow {
             return;
         }
         if let Some(mut b) = c.bend {
-            if !c.moved && b.travel(p.1) <= DEAD_ZONE {
-                return;
+            if !c.moved {
+                if b.travel(p.1) <= DEAD_ZONE {
+                    return;
+                }
+                if self.with_model(cx, |d| d.strip_bend_refused(slot)) == Some(true) {
+                    self.chart_mut(slot).bend = None;
+                    cx.notify();
+                    return;
+                }
             }
+            let c = self.chart_mut(slot);
             c.moved = true;
             b.moved_to(p.1);
             c.bend = Some(b);

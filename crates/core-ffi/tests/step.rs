@@ -500,3 +500,147 @@ fn step_entry_follows_the_drawing_rule() {
     assert!(regions(&s).is_empty());
     assert!(notes(&s, song, lane).is_empty());
 }
+
+/// A chord over the later passes of a loop "until next region" leaves it
+/// playing: its region starts where the loop does, as a recording's (MIDI
+/// regions, owner 2026-12-23). The next one joins that region.
+#[test]
+fn a_chord_over_a_loop_until_the_next_region_does_not_stop_it() {
+    use vizdaw_ffi::EditCommand;
+    use vizdaw_ffi::edit::RegionEdit;
+    let (s, song, lane) = song();
+    let edit = |edit| s.edit(EditCommand::Region { edit }, None).unwrap();
+    edit(RegionEdit::Insert {
+        seq: song,
+        lane,
+        tick: BAR,
+        length: BAR,
+        name: None,
+        events: vec![],
+    });
+    let looped = s.regions(song, Some(lane)).unwrap()[0].event;
+    edit(RegionEdit::SetLoop {
+        regions: vec![looped],
+        loops: 0,
+    });
+    let passes = s.loop_ghosts(song, lane, looped).unwrap();
+    assert!(passes.len() > 2, "{passes:?}");
+    let chord = |pitch| StepInputRow::Notes {
+        notes: vec![note(pitch)],
+    };
+    let mut st = step_state_new(3 * BAR + Q);
+    assert!(step(&s, song, lane, &mut st, chord(60)));
+    let regions = || -> Vec<(i64, u64)> {
+        let all = s.regions(song, Some(lane)).unwrap();
+        let new = all.iter().filter(|r| r.event != looped);
+        new.map(|r| (r.tick, r.length)).collect()
+    };
+    assert_eq!(regions(), [(BAR, 3 * BAR as u64)]);
+    assert_eq!(s.loop_ghosts(song, lane, looped).unwrap(), passes);
+    let label = s.snapshot().unwrap().undo_label;
+    assert_eq!(label.as_deref(), Some("Step Entry"));
+    st.tick = 2 * BAR;
+    assert!(step(&s, song, lane, &mut st, chord(62)));
+    assert_eq!(regions().len(), 1);
+    // Past its end it grows; each step does not add a region.
+    st.tick = 5 * BAR;
+    assert!(step(&s, song, lane, &mut st, chord(62)));
+    assert_eq!(regions(), [(BAR, 5 * BAR as u64)]);
+    assert_eq!(s.loop_ghosts(song, lane, looped).unwrap(), passes);
+    // Before the loop the drawing rule is as it was.
+    st.tick = 0;
+    assert!(step(&s, song, lane, &mut st, chord(64)));
+    assert_eq!(regions(), [(0, BAR as u64), (BAR, 5 * BAR as u64)]);
+    assert_eq!(s.loop_ghosts(song, lane, looped).unwrap(), passes);
+}
+
+/// Delete Last Step after a trim: a tie whose note is hidden since is
+/// taken back with nothing to change, and the steps before it follow.
+#[test]
+fn delete_last_step_goes_past_a_tie_a_trim_hid() {
+    use vizdaw_ffi::edit::{EditCommand, RegionEdit};
+    // Trimmed before the tied note, and through its tied half.
+    for (length, left) in [
+        (2 * Q, vec![(0, 60, Q), (Q, 62, Q)]),
+        (3 * Q + Q / 2, vec![(0, 60, Q), (Q, 62, Q), (2 * Q, 64, Q)]),
+    ] {
+        let (s, song, lane) = song();
+        let mut st = step_state_new(0);
+        for p in [60, 62, 64] {
+            let notes = vec![note(p)];
+            assert!(step(&s, song, lane, &mut st, StepInputRow::Notes { notes }));
+        }
+        assert!(step(&s, song, lane, &mut st, StepInputRow::Tie));
+        let region = s
+            .lane_events(song, lane)
+            .unwrap()
+            .events
+            .iter()
+            .find(|e| e.kind == EventKindRow::MidiRegion)
+            .unwrap()
+            .id;
+        let edit = RegionEdit::Trim {
+            region,
+            start: 0,
+            length,
+        };
+        s.edit(EditCommand::Region { edit }, None).unwrap();
+        let back = |st: &mut StepStateRow| {
+            let r = s
+                .step_entry(song, lane, st.clone(), StepInputRow::DeleteLast)
+                .unwrap();
+            *st = r.state;
+            st.tick
+        };
+        assert_eq!(back(&mut st), 3 * Q);
+        let heard: Vec<_> = s
+            .lane_events(song, lane)
+            .unwrap()
+            .events
+            .iter()
+            .filter(|e| e.kind == EventKindRow::Note && !e.hidden)
+            .map(|e| (e.tick, e.pitch, e.duration))
+            .collect();
+        assert_eq!(heard, left);
+        assert_eq!(back(&mut st), 2 * Q);
+        assert_eq!(notes(&s, song, lane), [(0, 60, Q), (Q, 62, Q)]);
+        assert_eq!(back(&mut st), Q);
+        assert_eq!(notes(&s, song, lane), [(0, 60, Q)]);
+    }
+}
+
+/// Ties past the end of a region that cannot grow, as another one follows:
+/// they are not heard, and taking each back leaves the note as it was
+/// before it.
+#[test]
+fn ties_up_against_another_region_are_taken_back_one_by_one() {
+    use vizdaw_ffi::edit::{EditCommand, RegionEdit};
+    let (s, song, lane) = song();
+    let edit = RegionEdit::Insert {
+        seq: song,
+        lane,
+        tick: BAR,
+        length: BAR,
+        name: None,
+        events: vec![],
+    };
+    s.edit(EditCommand::Region { edit }, None).unwrap();
+    let mut st = step_state_new(3 * Q);
+    let first = StepInputRow::Notes {
+        notes: vec![note(60)],
+    };
+    assert!(step(&s, song, lane, &mut st, first));
+    let heard = [(3 * Q, 60, Q)];
+    for n in 1..4 {
+        assert!(step(&s, song, lane, &mut st, StepInputRow::Tie));
+        assert_eq!(st.tick, BAR + n * Q);
+        assert_eq!(notes(&s, song, lane), heard);
+    }
+    for n in (0..3).rev() {
+        assert!(step(&s, song, lane, &mut st, StepInputRow::DeleteLast));
+        assert_eq!(st.tick, BAR + n * Q);
+        assert_eq!(notes(&s, song, lane), heard, "after {n}");
+    }
+    assert!(step(&s, song, lane, &mut st, StepInputRow::DeleteLast));
+    assert_eq!(notes(&s, song, lane), []);
+}

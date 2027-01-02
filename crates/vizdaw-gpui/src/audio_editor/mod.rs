@@ -190,6 +190,11 @@ impl AudioEditorView {
         self.shapes_open
     }
 
+    /// Whether a menu of it is open: what [`Self::close_menu`] closes.
+    pub(crate) fn menu_open(&self) -> bool {
+        self.shapes_open.is_some() || self.menu.is_some()
+    }
+
     /// Closes the bar's and the canvas's menus; false when none was open.
     pub(crate) fn close_menu(&mut self) -> bool {
         self.shapes_open.take().is_some() | self.menu.take().is_some()

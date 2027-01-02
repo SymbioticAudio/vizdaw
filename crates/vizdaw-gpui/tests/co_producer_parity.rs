@@ -50,6 +50,8 @@ struct FakeCalls {
     queue: RefCell<VecDeque<Call>>,
     replies: RefCell<Vec<(u64, Result<Value, ControlError>)>>,
     next: RefCell<u64>,
+    /// Whether the pump told that the song has a pattern.
+    has_pattern: std::cell::Cell<bool>,
 }
 
 impl FakeCalls {
@@ -59,6 +61,7 @@ impl FakeCalls {
             queue: RefCell::default(),
             replies: RefCell::default(),
             next: RefCell::new(first),
+            has_pattern: Default::default(),
         }
     }
 
@@ -121,6 +124,10 @@ impl CallSource for FakeCalls {
     fn epoch(&self) -> u64 {
         1
     }
+
+    fn set_has_pattern(&self, has: bool) {
+        self.has_pattern.set(has);
+    }
 }
 
 /// The app on the fixture song, Co-Producer on and a request begun.
@@ -136,6 +143,13 @@ struct Parity {
 /// Offline, with the test plug-ins in the catalog, so the fixture's
 /// inserts run.
 fn offline() {
+    // No test sees or writes the user's own support folder.
+    static SUPPORT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    SUPPORT.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        vizdaw_ffi::recovery::set_support_dir(dir.path().to_string_lossy().into_owned()).unwrap();
+        dir
+    });
     vizdaw_ffi::host::force_offline();
     // A new MIDI destination may play the fake synth's port
     // (`destination.add_midi`).
@@ -214,6 +228,11 @@ impl Parity {
         let token = self.dev.push(cmd, p);
         cx.update(|cx| control::pump(&self.dev, cx));
         cx.run_until_parked();
+        if self.dev.reply_to(token).is_none() {
+            // A command with files is answered by a later pump.
+            cx.update(|cx| control::pump(&self.dev, cx));
+            cx.run_until_parked();
+        }
         self.dev.reply_to(token).expect("the call was answered")
     }
 
@@ -269,7 +288,9 @@ impl Parity {
         assert!(
             results
                 .iter()
-                .all(|r| r.as_str().is_some_and(|r| r.ends_with(": done"))),
+                .all(|r| r.as_str().is_some_and(|r| r.ends_with(": done")
+                    || r.contains(": done. ")
+                    || r.contains(": pressed; "))),
             "{id}: {applied}"
         );
         applied
@@ -653,4 +674,162 @@ fn note_moves_ignore_the_selection_between_preview_and_apply(cx: &mut TestAppCon
         composers_before,
         "the selected notes did not"
     );
+}
+
+/// Step sequencer Task 7: Co-Producer reads a pattern, is told of the
+/// commands only while the song has one, and hears what an edit left.
+#[gpui::test]
+fn co_producer_reads_and_edits_a_pattern(cx: &mut TestAppContext) {
+    let p = parity(cx);
+    let run = |cx: &mut TestAppContext, id: &str, params: Value| {
+        p.call(cx, "command.run", json!({ "id": id, "params": params }))
+    };
+    let region = p.fx.own_pattern;
+    let read = ok(run(cx, "pattern.get", json!({ "region": region })));
+    assert_eq!(read["pattern"]["name"], "Fixture Beat");
+    assert_eq!(read["pattern"]["rows"][0]["row"], p.fx.own_pattern_rows[0]);
+    assert!(p.co.has_pattern.get());
+
+    // A new pattern beside the notes.
+    let new = json!({ "track": p.fx.own_midi, "tick": 8 * 61_440, "length": 61_440 });
+    let plan = json!([{ "id": "pattern.create", "params": new }]);
+    p.preview_and_apply(cx, "pattern.create", &plan);
+    let regions = p.session.regions(p.fx.seq, Some(p.fx.own_midi)).unwrap();
+    let new = regions.iter().find(|r| r.kind == "pattern").unwrap().event;
+    let row = p.session.pattern_read(new).unwrap().rows[0].id;
+    let notes = |id: &str, params: Value| json!([{ "id": id, "params": params }]);
+    let spread = json!({ "region": new, "row": row, "hits": 4 });
+    p.preview_and_apply(cx, "pattern.spread", &notes("pattern.spread", spread));
+
+    // The notes change, the pattern does not, and the answer says so.
+    let up = json!({ "seq": p.fx.seq, "lanes": p.fx.own_midi.to_string(), "semitones": 1 });
+    let plan = notes("modify.transpose_notes", up);
+    let applied = p.preview_and_apply(cx, "modify.transpose_notes", &plan);
+    assert_eq!(
+        applied["results"][0],
+        "modify.transpose_notes: done. Patterns were left as they are. Convert them to notes to change them."
+    );
+
+    // A press leaves the document as it is, and repeats nothing of the
+    // command before it.
+    let up = json!({ "seq": p.fx.seq, "lanes": p.fx.own_midi.to_string(), "semitones": 1 });
+    let two = json!([
+        { "id": "modify.transpose_notes", "params": up },
+        { "id": "looper.stop", "params": { "slot": p.fx.own_looper } },
+    ]);
+    let applied = p.preview_and_apply(cx, "two", &two);
+    assert_eq!(
+        applied["results"][1],
+        "looper.stop: pressed; it acts when its beat or its Stop At comes"
+    );
+
+    // Two warnings are two sentences, and none ends in two full stops.
+    let make = notes(
+        "pattern.from_notes",
+        json!({ "region": p.fx.own_midi_region }),
+    );
+    let applied = p.preview_and_apply(cx, "pattern.from_notes", &make);
+    let said = applied["results"][0].as_str().unwrap();
+    assert!(
+        said.contains(" onto steps. ") && !said.contains(".."),
+        "{said}"
+    );
+
+    for gone in [region, new, p.fx.own_midi_region] {
+        let plan = notes("pattern.to_notes", json!({ "region": gone }));
+        p.preview_and_apply(cx, "pattern.to_notes", &plan);
+    }
+    cx.update(|cx| co_producer::pump(&p.co, cx));
+    assert!(!p.co.has_pattern.get());
+}
+
+/// The commands and Help show patterns beside one, and everywhere once
+/// they are offered.
+#[gpui::test]
+fn the_lists_show_patterns_beside_one(cx: &mut TestAppContext) {
+    use core_control::pattern::OFFERED;
+    let p = parity(cx);
+    let found = |cx: &mut TestAppContext| {
+        let hits = ok(p.dev_call(cx, "manual.search", json!({ "query": "pattern.turn" })));
+        !hits["results"].as_array().unwrap().is_empty()
+    };
+    let headed = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let window = vizdaw_gpui::shortcuts_window::open_window(cx).expect("the window");
+            let view = window.read(cx).expect("the view");
+            let drawn = view.registry().borrow();
+            let mut heads = drawn.elements().iter().filter(|e| e.role == "heading");
+            heads.any(|e| e.label == "Pattern")
+        })
+    };
+    cx.update(vizdaw_gpui::shortcuts_window::open_shortcuts);
+    assert!(found(cx) && headed(cx));
+    let gone = json!({ "region": p.fx.own_pattern });
+    let run = json!({ "id": "pattern.to_notes", "params": gone });
+    ok(p.dev_call(cx, "command.run", run));
+    assert_eq!((found(cx), headed(cx)), (OFFERED, OFFERED));
+}
+
+/// Own presets Task 6: a preset of the composer's previews what its load
+/// applies; a rename and a delete, which are in no song, do what they say;
+/// and the same commands run on the developer socket with the files off the
+/// UI thread.
+#[gpui::test]
+fn own_presets_preview_what_they_apply(cx: &mut TestAppContext) {
+    let p = parity(cx);
+    let trash = tempfile::tempdir().unwrap();
+    p.session
+        .debug_set_trash_dir(Some(trash.path().to_string_lossy().into_owned()));
+    let slot = p.fx.own_builtin;
+    let names = |p: &Parity| p.session.co_producer_params(slot).unwrap().your_presets;
+    let dev = |cx: &mut TestAppContext, id: &str, params: Value| {
+        p.dev_call(cx, "command.run", json!({ "id": id, "params": params }))
+    };
+    let save = json!({ "slot": slot, "name": "Bass" });
+    let r = ok(dev(cx, "mixer.save_preset", save.clone()));
+    assert_eq!(r["status"], "Save Preset");
+    assert_eq!(names(&p), ["Bass"]);
+    let e = dev(cx, "mixer.save_preset", save.clone()).unwrap_err();
+    assert_eq!(
+        e.message,
+        "You already have a Compressor preset named \"Bass\"."
+    );
+    let over = json!({ "slot": slot, "name": "Bass", "replace": true });
+    ok(dev(cx, "mixer.save_preset", over.clone()));
+    assert_eq!(std::fs::read_dir(trash.path()).unwrap().count(), 1);
+    ok(dev(
+        cx,
+        "mixer.set_param",
+        json!({ "slot": slot, "param": 1, "value": "-40" }),
+    ));
+    let load = json!({ "slot": slot, "preset": "Bass", "from": "yours" });
+    same(
+        cx,
+        &p,
+        "mixer.load_preset",
+        json!([{ "id": "mixer.load_preset", "params": load }]),
+    );
+    // Co-Producer saves without a preview, and replaces nothing.
+    let lead = json!({ "slot": slot, "name": "Lead" });
+    let save = |params: Value| json!({ "id": "mixer.save_preset", "params": params });
+    ok(p.call(cx, "command.run", save(lead)));
+    assert_eq!(names(&p), ["Bass", "Lead"]);
+    let e = p.call(cx, "command.run", save(over)).unwrap_err();
+    assert_eq!(e.message, "Co-Producer never replaces a file.");
+    p.preview_and_apply(
+        cx,
+        "mixer.rename_preset",
+        &json!([{ "id": "mixer.rename_preset",
+            "params": { "slot": slot, "preset": "Bass", "name": "Low" } }]),
+    );
+    assert_eq!(names(&p), ["Lead", "Low"]);
+    p.preview_and_apply(
+        cx,
+        "mixer.delete_preset",
+        &json!([{ "id": "mixer.delete_preset", "params": { "slot": slot, "preset": "Low" } }]),
+    );
+    assert_eq!(names(&p), ["Lead"]);
+    // The replaced one, the file with the old name, and the deleted one.
+    assert_eq!(std::fs::read_dir(trash.path()).unwrap().count(), 3);
 }

@@ -556,6 +556,17 @@ fn rename_noreplace_moves_and_never_replaces() {
     assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
     core_fsafe::rename_noreplace(&p("dir"), &p("moved")).unwrap();
     assert_eq!(std::fs::read(p("moved").join("x")).unwrap(), b"x");
+    // Past 260 characters too.
+    let deep = d.path().join("d".repeat(120)).join("e".repeat(120));
+    std::fs::create_dir_all(&deep).unwrap();
+    let (tmp, dst) = (deep.join("x".repeat(40)), deep.join("y".repeat(40)));
+    std::fs::write(&tmp, b"long").unwrap();
+    core_fsafe::rename_noreplace(&tmp, &dst).unwrap();
+    assert_eq!(std::fs::read(&dst).unwrap(), b"long");
+    std::fs::write(&tmp, b"other").unwrap();
+    let e = core_fsafe::rename_noreplace(&tmp, &dst).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&dst).unwrap(), b"long");
 }
 
 /// Windows: the save move replaces a file that is there, takes a free

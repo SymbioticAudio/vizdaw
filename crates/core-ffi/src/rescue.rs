@@ -17,7 +17,7 @@ use crate::error::VizError;
 use crate::media::{
     AUTOSAVE_DIR, CLOSED, OWNER_PREFIX, new_owner, only_vizdaws, remove_package, this_machine,
 };
-use crate::record::RECORDED_DIR;
+use crate::record::TAKE_DIRS;
 use core_media::MediaError;
 use core_media::caf::CafReader;
 use core_model::ModelError;
@@ -102,15 +102,14 @@ pub fn rescue_untitled(parent: &Path, into: &Path) -> Option<RescuedRecordingsRo
             Ok(Some(mine)) => (Some(mine), Some(new_folder(into))),
             Err(e) => (None, Some(Err(e))),
         };
-        let recorded = package.join(RECORDED_DIR);
         match target {
             None => {}
-            Some(Err(e)) => left.extend(found.names.iter().map(|n| told(&recorded.join(n), &e))),
+            Some(Err(e)) => left.extend(found.names.iter().map(|n| told(&package.join(n), &e))),
             Some(Ok(folder)) => {
                 let before = moved.len();
                 for name in &found.names {
-                    let from = recorded.join(name);
-                    let new = free_name(&folder, name);
+                    let from = package.join(name);
+                    let new = free_name(&folder, name.file_name().unwrap_or_default());
                     match place(&from, &folder.join(&new), |a, b| fs::rename(a, b)) {
                         Ok(()) => moved.push(format!("{}/{new}", file_name(&folder))),
                         Err(e) => left.push(told(&from, &e)),
@@ -381,28 +380,37 @@ fn ours_at(_path: &Path, _m: &fs::Metadata) -> bool {
     false
 }
 
-/// What a package's `Media/Recorded` holds.
+/// What a package's [`TAKE_DIRS`] hold.
 #[derive(Default)]
 struct Found {
-    /// The recordings' file names, those that show first.
-    names: Vec<OsString>,
+    /// The recordings, package-relative: a folder's that show first.
+    names: Vec<PathBuf>,
     /// Package-relative paths the system refused to read, with why: they
     /// may be recordings, so they are told.
     unread: Vec<(PathBuf, String)>,
 }
 
-/// The recordings in `package`: every regular file directly in
-/// `Media/Recorded`, dot-named too, that reads as a VizDAW recording with
+/// The recordings in `package`: every regular file directly in one of
+/// [`TAKE_DIRS`], dot-named too, that reads as a VizDAW recording with
 /// frames. The mark stays in a finished file, so finished takes count.
 fn recordings(package: &Path) -> Found {
     let mut out = Found::default();
-    let recorded = Path::new(RECORDED_DIR);
+    for dir in TAKE_DIRS {
+        look_in(package, Path::new(dir), &mut out);
+    }
+    out.unread.sort();
+    out
+}
+
+/// [`recordings`] of one folder.
+fn look_in(package: &Path, recorded: &Path, out: &mut Found) {
+    let mut names = Vec::new();
     let rd = match fs::read_dir(package.join(recorded)) {
         Ok(rd) => rd,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return out,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return,
         Err(e) => {
             out.unread.push((recorded.into(), e.to_string()));
-            return out;
+            return;
         }
     };
     for e in rd {
@@ -418,15 +426,13 @@ fn recordings(package: &Path) -> Found {
             continue;
         }
         match CafReader::open(&e.path()) {
-            Ok(r) if r.info().recording && r.info().frames > 0 => out.names.push(name),
+            Ok(r) if r.info().recording && r.info().frames > 0 => names.push(name),
             Err(MediaError::Io(why)) => out.unread.push((recorded.join(name), why)),
             _ => {}
         }
     }
-    out.names
-        .sort_by_key(|n| (n.to_string_lossy().starts_with('.'), n.clone()));
-    out.unread.sort();
-    out
+    names.sort_by_key(|n: &OsString| (n.to_string_lossy().starts_with('.'), n.clone()));
+    out.names.extend(names.iter().map(|n| recorded.join(n)));
 }
 
 /// Takes `package` for this process: its owner file renamed to this

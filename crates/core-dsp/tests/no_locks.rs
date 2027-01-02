@@ -16,6 +16,7 @@ const NOT_RT: &[&str] = &[
     "Vec::with_capacity",
     "vec!",
     "Box::new",
+    "Arc::new",
     "String::",
     "format!",
     ".to_vec(",
@@ -35,6 +36,9 @@ const RT_FNS: &[&str] = &[
     "fn reset",
     "fn gain_reduction_db",
 ];
+/// The looper's functions that may allocate. Every other one in its files
+/// must be marked `// RT` in its comment, and is held to [`NOT_RT`].
+const LOOPER_ALLOCATES: &[&str] = &["new", "silent", "with_capacity", "from_samples"];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -68,8 +72,45 @@ fn code(line: &str) -> &str {
     line
 }
 
-/// Violations in one file's text, and the number of RT bodies found.
-fn scan(name: &str, text: &str) -> (Vec<String>, usize) {
+/// The name of the function that `line` begins, and where its `fn` is.
+fn begins_fn(line: &str) -> Option<(usize, &str)> {
+    let at = line.find("fn ")?;
+    let before = line[..at].trim_start();
+    let words = [
+        "",
+        "pub ",
+        "pub(super) ",
+        "const ",
+        "pub const ",
+        "pub(super) const ",
+    ];
+    if !words.contains(&before) {
+        return None;
+    }
+    let name = &line[at + 3..];
+    let end = name.find(['(', '<'])?;
+    Some((at, &name[..end]))
+}
+
+/// Whether the comment above line `i` ends with the mark `// RT`.
+fn marked(lines: &[&str], i: usize) -> bool {
+    let above = lines[..i].iter().rev().map(|l| l.trim_start());
+    let mut above = above.skip_while(|l| l.starts_with("#["));
+    above
+        .next()
+        .is_some_and(|l| l.starts_with("///") && l.ends_with("// RT"))
+}
+
+/// Violations in one file's text, and the number of RT bodies found. A
+/// function is real-time if its name is on [`RT_FNS`], or in a file of the
+/// looper if it is marked so; there, one must be marked or allowed.
+fn scan(name: &str, text: &str, looper: bool) -> (Vec<String>, usize) {
+    let text = if looper {
+        text.split("#[cfg(test)]").next().unwrap_or(text)
+    } else {
+        text
+    };
+    let raw: Vec<&str> = text.lines().collect();
     let lines: Vec<&str> = text.lines().map(code).collect();
     let mut hits = Vec::new();
     let mut bodies = 0;
@@ -83,7 +124,15 @@ fn scan(name: &str, text: &str) -> (Vec<String>, usize) {
     let mut i = 0;
     while i < lines.len() {
         let l = lines[i];
-        let Some(at) = RT_FNS.iter().filter_map(|f| l.find(f)).min() else {
+        let mut found = RT_FNS.iter().filter_map(|f| l.find(f)).min();
+        if let Some((at, function)) = begins_fn(l).filter(|_| looper) {
+            if marked(&raw, i) {
+                found = Some(at);
+            } else if !LOOPER_ALLOCATES.contains(&function) {
+                hits.push(format!("{name}:{}: fn {function} is not marked", i + 1));
+            }
+        }
+        let Some(at) = found else {
             i += 1;
             continue;
         };
@@ -140,7 +189,7 @@ fn scan(name: &str, text: &str) -> (Vec<String>, usize) {
 #[test]
 fn the_scanner_finds_what_it_should() {
     let bad = "trait T {\n    fn process(&mut self, x: [f32; 2]);\n}\nimpl T for U {\n    fn process(\n        &mut self,\n        x: [f32; 2],\n    ) {\n        if true {\n            let v = vec![1];\n        }\n    }\n    fn prepare(&mut self) {\n        let v = Vec::new();\n    }\n    fn reset(&mut self) { self.v.push(1) } // Mutex\n}\nstatic M: Mutex<u8> = x;\n";
-    let (hits, bodies) = scan("t", bad);
+    let (hits, bodies) = scan("t", bad, false);
     assert_eq!(bodies, 2, "{hits:?}");
     assert_eq!(
         hits,
@@ -153,19 +202,47 @@ fn the_scanner_finds_what_it_should() {
 }
 
 #[test]
+fn the_scanner_holds_the_looper_to_its_marks() {
+    let text = "/// Adds. // RT\n#[inline]\npub fn add(&mut self) { self.v.push(1) }\n\
+        /// Allocates.\nfn new() { vec![1]; }\n/// Forgotten.\nfn go() {}\n\
+        /// Shared. // RT\nfn one() {\n    Arc::new(1);\n}\n\
+        #[cfg(test)]\nmod tests {\n    fn any() {}\n}\n";
+    assert_eq!(scan("t", text, false), (Vec::new(), 0));
+    let (hits, bodies) = scan("t", text, true);
+    assert_eq!(bodies, 2, "{hits:?}");
+    assert_eq!(
+        hits,
+        vec![
+            "t:3: .push( in a real-time fn".to_string(),
+            "t:7: fn go is not marked".to_string(),
+            "t:10: Arc::new in a real-time fn".to_string(),
+        ]
+    );
+}
+
+#[test]
 fn core_dsp_source_takes_no_locks() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     rust_files(&src, &mut files);
     assert!(files.len() >= 8, "the source was found: {files:?}");
     let (mut hits, mut bodies) = (Vec::new(), 0);
+    let mut looper_bodies = 0;
     for f in &files {
         let text = std::fs::read_to_string(f).unwrap();
-        let (h, b) = scan(&f.display().to_string(), &text);
+        let looper = f.starts_with(src.join("looper"));
+        let (h, b) = scan(&f.display().to_string(), &text, looper);
         hits.extend(h);
         bodies += b;
+        if looper {
+            looper_bodies += b;
+        }
     }
     assert!(bodies >= 6, "only {bodies} real-time bodies found");
+    assert!(
+        looper_bodies >= 100,
+        "only {looper_bodies} real-time bodies found in the looper"
+    );
     assert!(
         hits.is_empty(),
         "real-time rule broken:\n{}",

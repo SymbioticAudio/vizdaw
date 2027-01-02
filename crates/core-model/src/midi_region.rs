@@ -7,15 +7,18 @@ use crate::document::{Document, EventLoc};
 use crate::error::{ModelError, Result};
 use crate::event::{Event, EventBody, EventSpec, LoopCount};
 use crate::ids::{AnyId, EventId, LaneId, SeqId, TakeId};
-use crate::lane::Take;
+use crate::lane::{QuantizeSpec, Take};
 use crate::meter::MeterMap;
 use crate::rules::check_event_fields;
 use crate::time::{PPQ, Tick};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The silence that starts a new region when loose events are grouped:
 /// four beats.
 pub const SILENCE_GAP: Tick = Tick(4 * PPQ);
+
+/// The refusal of a stored event in a region that holds a pattern.
+pub const NOT_A_HOME: &str = "Patterns hold steps, not notes. Convert it to notes first.";
 
 /// A run of spans with less than the gap between them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,10 +87,11 @@ pub fn owned(take: &Take, region: EventId) -> Vec<EventId> {
 }
 
 /// The region on `take` whose window holds `tick`: the latest start wins,
-/// then the higher id.
+/// then the higher id. Never one with a pattern, which owns no events.
 pub fn owner_at(take: &Take, tick: Tick) -> Option<EventId> {
     take.events
         .range(..=(tick, EventId(u64::MAX)))
+        .filter(|(_, e)| e.pattern().is_none())
         .filter_map(|(_, e)| window(e).map(|w| (e, w)))
         .filter(|(_, (start, end))| *start <= tick && tick < *end)
         .map(|(e, _)| (e.tick, e.id))
@@ -154,6 +158,7 @@ pub fn wrap_loose(
             name: name.clone(),
             loop_count: LoopCount::Count(1),
             fill_cap: None,
+            pattern: None,
         };
         events.push(EventSpec::new(start, body).with_id(id));
     }
@@ -195,6 +200,7 @@ pub fn wrap_groups(track_name: &str, events: &[EventSpec]) -> Vec<(EventSpec, Ve
                 name: name.clone(),
                 loop_count: LoopCount::Count(1),
                 fill_cap: None,
+                pattern: None,
             };
             let owned = g
                 .members
@@ -215,6 +221,15 @@ pub fn has_loose(doc: &Document, seq: SeqId) -> bool {
             .flat_map(|l| l.takes.iter())
             .any(|t| t.events.values().any(loose))
     })
+}
+
+/// Refuses an event whose owner is a region with a pattern.
+pub(crate) fn check_home(d: &Document, e: &Event) -> Result<()> {
+    let owner = e.region.and_then(|id| d.event(id).ok());
+    if owner.is_some_and(|(r, _)| r.pattern().is_some()) {
+        return Err(ModelError::invalid(NOT_A_HOME));
+    }
+    Ok(())
 }
 
 /// Checks an event's owner: it exists, is a MIDI region in the event's
@@ -293,6 +308,7 @@ pub(crate) fn new_region_for(
         name,
         loop_count: LoopCount::Count(1),
         fill_cap: None,
+        pattern: None,
     };
     let spec = EventSpec::new(start, body);
     check_event_fields(d, &spec)?;
@@ -330,9 +346,22 @@ struct Windows {
     sorted: Vec<(Tick, EventId, Tick)>,
     /// Each region's `(start, end)`.
     by_id: BTreeMap<EventId, (Tick, Tick)>,
+    /// The regions with a pattern: they take up their time, and own
+    /// nothing.
+    patterns: BTreeSet<EventId>,
     /// The longest window: no window starting before `t - longest` can
     /// reach `t`.
     longest: Tick,
+    /// The edges ([`Edge`]) whose cut [`keep_cut`] has made real: nothing
+    /// is left behind them, however far they move on.
+    kept: BTreeSet<(EventId, Edge)>,
+}
+
+/// An edge of a region's window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Edge {
+    Start,
+    End,
 }
 
 impl Windows {
@@ -341,10 +370,16 @@ impl Windows {
         let mut w = Windows {
             sorted: Vec::new(),
             by_id: BTreeMap::new(),
+            patterns: BTreeSet::new(),
             longest: Tick::ZERO,
+            kept: BTreeSet::new(),
         };
         for id in d.regions_on(loc.seq, loc.lane, loc.take) {
-            if let Some((s, x)) = d.event(id).ok().and_then(|(e, _)| window(e)) {
+            let Ok((e, _)) = d.event(id) else { continue };
+            if let Some((s, x)) = window(e) {
+                if e.pattern().is_some() {
+                    w.patterns.insert(id);
+                }
                 w.sorted.push((s, id, x));
                 w.by_id.insert(id, (s, x));
                 w.longest = w.longest.max(x - s);
@@ -373,10 +408,10 @@ impl Windows {
     }
 
     /// [`owner_at`] over these windows: the latest start wins, then the
-    /// higher id.
+    /// higher id, and never one with a pattern.
     fn at(&self, tick: Tick) -> Option<EventId> {
         self.near(tick, tick + Tick(1))
-            .filter(|w| tick < w.2)
+            .filter(|w| tick < w.2 && !self.patterns.contains(&w.1))
             .map(|w| (w.0, w.1))
             .max()
             .map(|(_, id)| id)
@@ -432,6 +467,248 @@ pub(crate) fn set_window(d: &mut Document, rid: EventId, start: Tick, end: Tick)
     Ok(())
 }
 
+/// How long a note that plays in a region's window ending at `end` is
+/// heard: its `duration`, or less when the end cuts it. The end cuts it as
+/// it plays, so after the track's play quantize `quantize`.
+fn heard_length(quantize: Option<&QuantizeSpec>, tick: Tick, duration: Tick, end: Tick) -> Tick {
+    let at = quantize.map_or(tick, |q| q.apply(tick));
+    // Quantized onto or past the end, it keeps its room (`Walk::play`).
+    let from = if at >= end { tick } else { at };
+    duration.min(end - from)
+}
+
+/// What its MIDI region's window does to an event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Heard {
+    /// The window does not hold it: it is silent.
+    pub hidden: bool,
+    /// The length a note is heard with when the window's end cuts it.
+    pub cut: Option<Tick>,
+}
+
+/// What `window`, its region's, does to `e`.
+fn heard_in(e: &Event, (s, x): (Tick, Tick), quantize: Option<&QuantizeSpec>) -> Heard {
+    if e.tick < s || e.tick >= x {
+        return Heard {
+            hidden: true,
+            cut: None,
+        };
+    }
+    let cut = match e.body {
+        EventBody::Note { duration, .. } => {
+            Some(heard_length(quantize, e.tick, duration, x)).filter(|h| *h < duration)
+        }
+        _ => None,
+    };
+    Heard { hidden: false, cut }
+}
+
+/// Where a take is.
+type TakeLoc = (SeqId, LaneId, TakeId);
+
+/// A region's window, and where and how its events play.
+#[derive(Clone, Copy)]
+struct Home<'a> {
+    window: (Tick, Tick),
+    take: TakeLoc,
+    quantize: Option<&'a QuantizeSpec>,
+}
+
+/// What their regions' windows do to many events: each region is found
+/// once, where [`is_hidden`] and [`cut_length`] find it at each call.
+pub struct Hearing<'a> {
+    doc: &'a Document,
+    homes: HashMap<EventId, Option<Home<'a>>>,
+}
+
+impl<'a> Hearing<'a> {
+    /// For events of `doc`.
+    pub fn new(doc: &'a Document) -> Self {
+        let homes = HashMap::new();
+        Hearing { doc, homes }
+    }
+
+    /// What its region's window does to `e`, an event on `take`.
+    pub fn heard(&mut self, e: &Event, take: TakeLoc) -> Heard {
+        let Some(region) = e.region.filter(|_| ownable(&e.body)) else {
+            return Heard::default();
+        };
+        let doc = self.doc;
+        let home = self.homes.entry(region).or_insert_with(|| {
+            let (r, at) = doc.event(region).ok()?;
+            Some(Home {
+                window: window(r)?,
+                take: (at.seq, at.lane, at.take),
+                quantize: doc.lane(at.seq, at.lane).ok()?.play_quantize.as_ref(),
+            })
+        });
+        home.filter(|h| h.take == take)
+            .map_or_else(Heard::default, |h| heard_in(e, h.window, h.quantize))
+    }
+
+    /// What its region's window does to event `id`; nothing to an unknown
+    /// one.
+    pub fn of(&mut self, id: EventId) -> Heard {
+        self.doc.event(id).map_or_else(
+            |_| Heard::default(),
+            |(e, at)| self.heard(e, (at.seq, at.lane, at.take)),
+        )
+    }
+}
+
+/// What its region's window does to event `id`.
+fn heard(d: &Document, id: EventId) -> Heard {
+    Hearing::new(d).of(id)
+}
+
+/// Whether event `id` belongs to a region whose window does not hold it:
+/// it is silent.
+pub fn is_hidden(d: &Document, id: EventId) -> bool {
+    heard(d, id).hidden
+}
+
+/// The length note `id` is heard with when its region's end cuts it;
+/// `None` for a note heard whole, a hidden one and any other event.
+pub fn cut_length(d: &Document, id: EventId) -> Option<Tick> {
+    heard(d, id).cut
+}
+
+/// The events of takes by owner, each take read once: for an edit that
+/// grows many regions ([`keep_cut`]). Valid while no event but the `edited`
+/// ones changes its owner.
+#[derive(Default)]
+pub(crate) struct Owners {
+    /// The events [`keep_cut`] leaves as they are.
+    edited: BTreeSet<EventId>,
+    /// `(owner, tick, event)`, sorted, without the `edited` ones.
+    takes: BTreeMap<TakeLoc, Vec<(EventId, Tick, EventId)>>,
+}
+
+impl Owners {
+    /// For an edit of `edited`.
+    fn but(edited: BTreeSet<EventId>) -> Owners {
+        let takes = BTreeMap::new();
+        Owners { edited, takes }
+    }
+
+    /// The events region `rid` on `take` owns, in take order; one removed
+    /// since the take was read may be among them.
+    fn of(
+        &mut self,
+        d: &Document,
+        rid: EventId,
+        take: TakeLoc,
+    ) -> Result<impl Iterator<Item = EventId> + '_> {
+        if !self.takes.contains_key(&take) {
+            let events = &d
+                .lane(take.0, take.1)?
+                .take(take.2)
+                .ok_or(ModelError::UnknownId(AnyId::Take(take.2)))?
+                .events;
+            let mut all: Vec<_> = events
+                .values()
+                .filter_map(|e| Some((e.region?, e.tick, e.id)))
+                .filter(|(_, _, id)| !self.edited.contains(id))
+                .collect();
+            all.sort_unstable();
+            self.takes.insert(take, all);
+        }
+        let all = self.takes.get(&take).map_or(&[][..], Vec::as_slice);
+        let first = all.partition_point(|o| o.0 < rid);
+        let rest = all.get(first..).unwrap_or_default();
+        Ok(rest.iter().take_while(move |o| o.0 == rid).map(|o| o.2))
+    }
+}
+
+/// Makes real what region `rid`'s window does at each edge that moves
+/// outwards when the window becomes `[start, end)` (owner, 2026-12-30:
+/// what a trim cut stays cut). Of the events it owns, those behind such an
+/// edge are removed, and a note its end cuts gets the length it is heard
+/// with, so the grown window plays what the old one did. The events
+/// `owners` leaves out stay as they are. Call it before the window changes.
+///
+/// A region's end sends nothing of its own: a controller, pedal or bend
+/// left on by a hidden event stays on after it, with or without that event.
+pub(crate) fn keep_cut(
+    d: &mut Document,
+    rid: EventId,
+    (start, end): (Tick, Tick),
+    owners: &mut Owners,
+    r: &mut Report,
+) -> Result<()> {
+    let (e, loc) = d.event(rid)?;
+    let Some((s, x)) = window(e) else {
+        return Ok(());
+    };
+    let (before, after) = (start < s, end > x);
+    if !before && !after {
+        return Ok(());
+    }
+    let mut gone = Vec::new();
+    let mut notes = 0;
+    let mut cut = Vec::new();
+    {
+        let lane = d.lane(loc.seq, loc.lane)?;
+        for id in owners.of(d, rid, (loc.seq, loc.lane, loc.take))? {
+            let Ok((e, _)) = d.event(id) else {
+                continue;
+            };
+            if !(if e.tick < s { before } else { after }) {
+                continue;
+            }
+            if e.tick < s || e.tick >= x {
+                gone.push(e.id);
+                notes += usize::from(matches!(e.body, EventBody::Note { .. }));
+            } else if after && let EventBody::Note { duration, .. } = e.body {
+                let heard = heard_length(lane.play_quantize.as_ref(), e.tick, duration, x);
+                if heard < duration {
+                    cut.push((e.id, heard));
+                }
+            }
+        }
+    }
+    r.hidden_removed += notes;
+    for id in gone {
+        d.remove_event(id)?;
+        r.removed.push(AnyId::Event(id));
+    }
+    for (id, heard) in cut {
+        set_length(d, id, heard)?;
+    }
+    Ok(())
+}
+
+/// Gives each note of `ids` its region's end cuts the length it is heard
+/// with: what an edit moves or measures from is the note as heard. A note
+/// whose region is in `ids` moves with it and stays as it is.
+pub(crate) fn hear(d: &mut Document, ids: &[EventId]) -> Result<()> {
+    let all: BTreeSet<EventId> = ids.iter().copied().collect();
+    let mut cut = Vec::new();
+    let mut hearing = Hearing::new(d);
+    for id in &all {
+        let (e, at) = d.event(*id)?;
+        if let Some(heard) = hearing.heard(e, (at.seq, at.lane, at.take)).cut
+            && !e.region.is_some_and(|o| all.contains(&o))
+        {
+            cut.push((*id, heard));
+        }
+    }
+    for (id, heard) in cut {
+        set_length(d, id, heard)?;
+    }
+    Ok(())
+}
+
+/// Gives note `id` the length `length`.
+fn set_length(d: &mut Document, id: EventId, length: Tick) -> Result<()> {
+    let mut e = d.event(id)?.0.clone();
+    if let EventBody::Note { duration, .. } = &mut e.body {
+        *duration = length;
+    }
+    d.replace_event(e)?;
+    Ok(())
+}
+
 /// Gives event `id` the owner `rid`.
 fn set_owner(d: &mut Document, id: EventId, rid: EventId) -> Result<()> {
     let mut e = d.event(id)?.0.clone();
@@ -456,6 +733,10 @@ fn set_owner(d: &mut Document, id: EventId, rid: EventId) -> Result<()> {
 /// cuts it. Events whose owner is itself in `ids` are carried with their
 /// region and are skipped (R2): every event in `ids` moved by the same
 /// delta.
+///
+/// A region grows only for a note its end would cut as it is heard, and
+/// brings back nothing it hid or cut but the events re-homed here
+/// ([`keep_cut`]).
 pub(crate) fn rehome(d: &mut Document, ids: &[EventId], r: &mut Report) -> Result<()> {
     rehome_moved(d, ids, None, r)
 }
@@ -483,18 +764,46 @@ pub(crate) fn rehome_moved(
         order.push((e.tick, *id));
     }
     order.sort();
-    let mut takes: BTreeMap<(SeqId, LaneId, TakeId), Windows> = BTreeMap::new();
+    let mut owners = Owners::but(order.iter().map(|(_, id)| *id).collect());
+    let mut takes: BTreeMap<TakeLoc, Windows> = BTreeMap::new();
     for (_, id) in order {
         let loc = d.locate(id)?;
         let windows = takes
             .entry((loc.seq, loc.lane, loc.take))
             .or_insert_with(|| Windows::of(d, &loc));
-        rehome_one(d, id, windows, r)?;
+        rehome_one(d, id, windows, &mut owners, r)?;
     }
     Ok(())
 }
 
-fn rehome_one(d: &mut Document, id: EventId, windows: &mut Windows, r: &mut Report) -> Result<()> {
+/// Grows region `id`'s window to `[start, end)`.
+fn grow(
+    d: &mut Document,
+    id: EventId,
+    (start, end): (Tick, Tick),
+    windows: &mut Windows,
+    owners: &mut Owners,
+    r: &mut Report,
+) -> Result<()> {
+    if let Some((s, x)) = windows.get(id) {
+        // Once per edge: a region grown bar by bar is walked once.
+        let first = start < s && windows.kept.insert((id, Edge::Start));
+        let last = end > x && windows.kept.insert((id, Edge::End));
+        let to = (if first { start } else { s }, if last { end } else { x });
+        keep_cut(d, id, to, owners, r)?;
+    }
+    set_window(d, id, start, end)?;
+    windows.set(id, start, end);
+    Ok(())
+}
+
+fn rehome_one(
+    d: &mut Document,
+    id: EventId,
+    windows: &mut Windows,
+    owners: &mut Owners,
+    r: &mut Report,
+) -> Result<()> {
     let (e, loc) = d.event(id)?;
     let tick = e.tick;
     let end = span(e).1.max(tick);
@@ -510,9 +819,11 @@ fn rehome_one(d: &mut Document, id: EventId, windows: &mut Windows, r: &mut Repo
     if let Some(h) = home {
         if let Some((s, x)) = windows.get(h) {
             let grown = bar_ceil(&meter, end);
-            if end > x && !windows.overlaps_other(h, x, grown) {
-                set_window(d, h, s, grown)?;
-                windows.set(h, s, grown);
+            // Written past the end it may still be heard whole.
+            let quantize = d.lane(loc.seq, loc.lane)?.play_quantize.as_ref();
+            let cut = heard_length(quantize, tick, end - tick, x) < end - tick;
+            if end > x && cut && !windows.overlaps_other(h, x, grown) {
+                grow(d, h, (s, grown), windows, owners, r)?;
             }
         }
         return set_owner(d, id, h);
@@ -522,13 +833,14 @@ fn rehome_one(d: &mut Document, id: EventId, windows: &mut Windows, r: &mut Repo
         let start = s.min(bar_floor(&meter, tick));
         let stop = x.max(bar_ceil(&meter, reach));
         if !windows.overlaps_other(o, start, s) && !windows.overlaps_other(o, x, stop) {
-            windows.set(o, start, stop);
-            return set_window(d, o, start, stop);
+            return grow(d, o, (start, stop), windows, owners, r);
         }
     }
     // Step 4: a new whole-bar region.
     let (start, stop) = (bar_floor(&meter, tick), bar_ceil(&meter, reach));
     let rid = new_region_for(d, loc.seq, loc.lane, loc.take, start, stop, r)?;
     windows.set(rid, start, stop);
+    // A new region hides nothing.
+    windows.kept.extend([(rid, Edge::Start), (rid, Edge::End)]);
     set_owner(d, id, rid)
 }

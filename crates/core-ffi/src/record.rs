@@ -1047,6 +1047,13 @@ pub fn build(f: &Finished, doc: &Document) -> Result<Option<RecordPass>, String>
     })
 }
 
+/// Whether Record records onto `lane`: armed, and neither locked nor
+/// hidden. A file loads such lanes disarmed; a lock must hold whatever a
+/// song says.
+pub fn records(lane: &core_model::lane::Lane) -> bool {
+    lane.arm && !lane.locked && !lane.hidden
+}
+
 /// The pass number a new recording's media get: one more than any
 /// recorded item of `doc` has.
 pub fn next_pass(doc: &Document) -> u32 {
@@ -1147,24 +1154,24 @@ pub fn recorded_path(
     rel
 }
 
+/// The folders of a package that recordings go into: the tracks' and the
+/// loopers'.
+pub const TAKE_DIRS: [&str; 2] = [RECORDED_DIR, core_media::loops::LOOPS_DIR];
+
 /// The recordings a crash left in `package` (spec §6.5 "Crash
-/// recovery"): regular `.caf` files directly in `Media/Recorded/` (not
+/// recovery"): regular `.caf` files directly in one of [`TAKE_DIRS`] (not
 /// hidden) that carry the `vizdaw-recording` mark and that no media item
 /// of `doc` names, package-relative and sorted. A file that is not a
 /// readable VizDAW CAF is never offered.
 pub fn recovered(package: &Path, doc: &Document) -> Vec<String> {
-    let Ok(rd) = std::fs::read_dir(package.join(RECORDED_DIR)) else {
-        return Vec::new();
-    };
     let named = named_lower(doc);
-    let mut out: Vec<String> = rd
-        .flatten()
-        .filter_map(|e| {
+    let mut out: Vec<String> = files_of_takes(package)
+        .filter_map(|(dir, e)| {
             let name = e.file_name().to_str()?.to_string();
             if name.starts_with('.') || !name.to_lowercase().ends_with(".caf") {
                 return None;
             }
-            let rel = format!("{RECORDED_DIR}/{name}");
+            let rel = format!("{dir}/{name}");
             if named.contains(&rel.to_lowercase()) || !e.file_type().ok()?.is_file() {
                 return None;
             }
@@ -1174,6 +1181,14 @@ pub fn recovered(package: &Path, doc: &Document) -> Vec<String> {
         .collect();
     out.sort();
     out
+}
+
+/// Every entry of `package`'s [`TAKE_DIRS`], with its folder.
+fn files_of_takes(package: &Path) -> impl Iterator<Item = (&'static str, std::fs::DirEntry)> {
+    TAKE_DIRS.into_iter().flat_map(move |dir| {
+        let rd = std::fs::read_dir(package.join(dir)).ok();
+        rd.into_iter().flatten().flatten().map(move |e| (dir, e))
+    })
 }
 
 /// The media paths `doc` names, in lower case (as macOS volumes resolve
@@ -1228,12 +1243,13 @@ struct KeepFile {
     keep: Vec<String>,
 }
 
-/// A path a keep file may name: a non-hidden file directly in
-/// `Media/Recorded/` (the file is edited by hand at worst; nothing it
+/// A path a keep file may name: a non-hidden file directly in one of
+/// [`TAKE_DIRS`] (the file is edited by hand at worst; nothing it
 /// names outside that folder is ever touched).
 fn keepable(rel: &str) -> bool {
-    rel.strip_prefix(RECORDED_DIR)
-        .and_then(|r| r.strip_prefix('/'))
+    TAKE_DIRS
+        .iter()
+        .find_map(|dir| rel.strip_prefix(dir)?.strip_prefix('/'))
         .is_some_and(|n| !n.is_empty() && !n.starts_with('.') && !n.contains(['/', '\\']))
 }
 
@@ -1256,7 +1272,7 @@ pub const KEEP_UNREADABLE: &str =
 
 /// What to keep at open in `package` (Task 10 review M3): the keep
 /// file's takes, or, when it cannot be read, every file in
-/// `Media/Recorded/` that `doc` does not name (rewritten into the list at
+/// [`TAKE_DIRS`] that `doc` does not name (rewritten into the list at
 /// the next save, so no later save trashes them either), with the problem
 /// to tell.
 pub fn kept_at_open(package: &Path, doc: &Document) -> (BTreeSet<String>, Option<String>) {
@@ -1264,15 +1280,11 @@ pub fn kept_at_open(package: &Path, doc: &Document) -> (BTreeSet<String>, Option
         return (k, None);
     }
     let named = named_lower(doc);
-    let all = std::fs::read_dir(package.join(RECORDED_DIR))
-        .map(|rd| {
-            rd.flatten()
-                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-                .filter_map(|e| Some(format!("{RECORDED_DIR}/{}", e.file_name().to_str()?)))
-                .filter(|rel| keepable(rel) && !named.contains(&rel.to_lowercase()))
-                .collect()
-        })
-        .unwrap_or_default();
+    let all = files_of_takes(package)
+        .filter(|(_, e)| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|(dir, e)| Some(format!("{dir}/{}", e.file_name().to_str()?)))
+        .filter(|rel| keepable(rel) && !named.contains(&rel.to_lowercase()))
+        .collect();
     (all, Some(KEEP_UNREADABLE.to_string()))
 }
 
@@ -1307,6 +1319,19 @@ mod tests {
     use core_media::caf::Written;
     use core_media::record::{FailedLane, LaneWritten};
     use core_model::lane::InputChannels;
+
+    #[test]
+    fn only_armed_lanes_neither_locked_nor_hidden_record() {
+        let (id, take) = (core_model::ids::LaneId(1), core_model::ids::TakeId(1));
+        let mut l = core_model::lane::Lane::new(id, take, "Bass");
+        assert!(!records(&l));
+        l.arm = true;
+        assert!(records(&l));
+        l.locked = true;
+        assert!(!records(&l));
+        (l.locked, l.hidden) = (false, true);
+        assert!(!records(&l));
+    }
 
     fn written(frames: u64) -> Written {
         Written {

@@ -192,7 +192,7 @@ impl EditorModel {
         bottom.shown = true;
         bottom.view = PaneView::Editor;
         let opening = Self::opening_kind_in(l, kind);
-        if let Some(k) = kind {
+        if let Some(k) = kind.filter(|k| k.is_remembered()) {
             l.last_kind = k;
         }
         let kind = opening;

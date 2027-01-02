@@ -11,6 +11,7 @@ use core_model::command::drum::DrumHit;
 use core_model::document::Document;
 use core_model::event::EventBody;
 use core_model::ids::{DestId, DrumRowId, LaneId, SeqId};
+use core_model::midi_region::Hearing;
 use core_model::time::Tick;
 
 /// One note of a drum row.
@@ -20,12 +21,15 @@ pub struct DrumHitRow {
     pub id: u64,
     /// Start.
     pub tick: i64,
-    /// Length.
+    /// Length as heard: its MIDI region's end may cut it.
     pub duration: i64,
     /// 16-bit velocity.
     pub velocity: u16,
     /// Muted.
     pub mute: bool,
+    /// Its MIDI region's window does not hold it: it is silent.
+    #[uniffi(default = false)]
+    pub hidden: bool,
 }
 
 /// One row of a drum lane.
@@ -82,6 +86,7 @@ pub fn drum_lanes(doc: &Document, seq: u64) -> Result<Vec<DrumLaneRow>, VizError
                 .active()
                 .map(|t| t.events.values().collect())
                 .unwrap_or_default();
+            let mut hearing = Hearing::new(doc);
             let rows = layout
                 .rows
                 .iter()
@@ -100,13 +105,17 @@ pub fn drum_lanes(doc: &Document, seq: u64) -> Result<Vec<DrumLaneRow>, VizError
                                 velocity,
                                 duration,
                                 ..
-                            } if r.matches(pitch, e.dest) => Some(DrumHitRow {
-                                id: e.id.0,
-                                tick: e.tick.0,
-                                duration: duration.0,
-                                velocity,
-                                mute: e.mute,
-                            }),
+                            } if r.matches(pitch, e.dest) => {
+                                let heard = hearing.heard(e, (s.id, l.id, l.active_take));
+                                Some(DrumHitRow {
+                                    id: e.id.0,
+                                    tick: e.tick.0,
+                                    duration: heard.cut.unwrap_or(duration).0,
+                                    velocity,
+                                    mute: e.mute,
+                                    hidden: heard.hidden,
+                                })
+                            }
                             _ => None,
                         })
                         .collect(),

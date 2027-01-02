@@ -68,7 +68,8 @@ Target: part of 27.2.0. The owner wants a usable 27.2 build by the weekend of 20
 ### Playback (`flatten`)
 
 - **Window.** A region plays its owned events whose raw tick (before play quantize and play shift) is in `[start, start + length)`.
-- **Hidden events.** Events outside the window stay owned but are silent. That's how trimming hides events without deleting them.
+- **Hidden events.** Events outside the window stay owned but are silent. That's how trimming hides events without deleting them. When an edge moves out again (a trim, an edited note that grows the region, Join), the events it hid are removed and the notes it cut keep the length they were heard with, so nothing comes back (owner, 2026-12-30). The events being edited grow with the region. One undo restores everything. The status line says once how many hidden notes a growth removed.
+- **What you hear is the note.** Every edit takes a cut note at the length it is heard with, and the rows the editors read hold that length. Hidden notes are flagged there, drawn faint and not grabbed; an edit that names them leaves them alone, and one that names nothing else is refused with "These notes are hidden by the region's edge." Delete still deletes them. Events carried along with their region keep their stored lengths.
 - **Cut notes.** A note still sounding at the region's end is cut there.
 - **Muted regions** play nothing.
 - **Looped regions.** A `loop_count` of n > 1, or infinite, repeats the window n times. Infinite repeats run until the next region on the track starts, or until the lane or sequence end. Each pass is offset by `length`.
@@ -83,7 +84,7 @@ All of these are new `RegionCmd` variants, unless they extend `AudioCmd`. Each i
 |---|---|---|
 | Move (Arrow drag), and move to another track | The region and all its owned events move, hidden ones included. Automation stays. | as today (`EventCmd::Move`) |
 | Copy (⌥-drag) | A new region with copies of its owned events | as today |
-| Trim the left or right edge (Arrow on the edge, 6 px) | Changes `tick` and `length`. Events stay where they are. Snapped when Snap is on. | `AudioCmd::Trim` (already in the model) |
+| Trim the left or right edge (Arrow on the edge, 6 px) | Changes `tick` and `length`. Events stay where they are; an edge moved out brings back none it hid. Snapped when Snap is on. | `AudioCmd::Trim` (already in the model) |
 | Split (Split tool click, or Split at Playhead) | See *Split* below | `AudioCmd::Split` |
 | Join (Edit ▸ Join) | See *Join* below | Refused for audio in this slice ("Join works on MIDI regions"); backlog |
 | Rename | Inspector and region menu | as today |
@@ -129,12 +130,12 @@ All of these are new `RegionCmd` variants, unless they extend `AudioCmd`. Each i
 #### Rulings on ownership, selection and join (controller's calls after the builder check)
 - **One ownership rule for every tick change.** A shared core-model helper re-homes moved events, using the "moving notes" rule above. Every command that changes an event's tick calls it: `EventCmd::Move`/`Duplicate`/`Insert`, Modify (quantize, humanize, legato, etc.), Co-Producer MIDI edits and the editors. A note moved earlier than its region's start grows the region's start (to the bar line), as with the end. Nothing goes silent by being nudged.
 - **Selection.** Clicking a region selects the region event. Modify, transpose and velocity act on its owned, audible events. Delete removes the region and all its owned events, hidden ones too. ⌘A in the arrangement selects every region. In an editor, ⌘A selects every event in the scope.
-- **Join and hidden events.** Hidden (trimmed) events inside the joined span become audible. One undo restores them. The status line says "Join brought back N hidden notes" when N > 0.
+- **Join and hidden events.** Joining changes nothing that is heard: events a trim hid inside the joined span are removed, and cut notes keep the cut (owner, 2026-12-30). The status line says how many notes were removed. One undo restores them.
 
 ### Recording
 
 - At Stop, recorded MIDI on each lane goes into a region per kept pass, through `passes::plan` and `record::apply`. The region spans the recorded range rounded out to bar lines.
-- **Merge (overdub).** If the pass window overlaps an existing region on that take, the recorded events join that region, which grows to cover them. If the window overlaps several regions, they go to the one that starts latest, which grows.
+- **Merge (overdub).** If the pass window overlaps an existing region on that take, the recorded events join that region, which grows to cover them. If the window overlaps several regions, they go to the one that starts latest, which grows. A muted or looped region never takes them. Growing must not change what already plays: a region does not grow if that would uncover events it hides, lengthen a note its end cuts, or make a loop until the next region stop elsewhere. Such a region still takes a recording that lies wholly inside it, without growing. Otherwise only a region made after it may take the recording (so further passes join the region the first one made, and no notes go into an older region below); if none can, the recording gets a new region.
 - **Replace.** The cleared range trims or splits the regions in it, then the new region goes in.
 - **Passes as takes.** Each new take gets one region.
 - Step entry and Co-Producer `midi.write_notes` follow the "drawing" rule.

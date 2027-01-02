@@ -3,14 +3,15 @@
 //!
 //! | id | what it does |
 //! |---|---|
-//! | `vizdaw.test.gain` | stereo gain (param 0) with a configurable latency (param 1, restarts); param 2 "Wiggle" makes it perform a UI-style gesture setting Gain; state round-trips both values; CLAP `render`, with unlisted test switches 3 (reads the offline mode), 4 (declares a hard real-time requirement) and 5 (sets its own Gain outside a gesture, as a preset it loads itself, and tells the host through `params.rescan(VALUES)`) |
+//! | `vizdaw.test.gain` | stereo gain (param 0) with a configurable latency (param 1, restarts); param 2 "Wiggle" makes it perform a UI-style gesture setting Gain; state round-trips both values; CLAP `render`, with unlisted test switches 3 (reads the offline mode), 4 (declares a hard real-time requirement), 5 (sets its own Gain outside a gesture, as a preset it loads itself, and tells the host through `params.rescan(VALUES)`) and 6 (reports changed settings each time its Gain is set) |
 //! | `vizdaw.test.ducker` | main × (1 − min(1, peak(sidechain))) per block; sidechain on input port 1 |
-//! | `vizdaw.test.synth4` | instrument with 4 stereo outputs: notes on MIDI channel k sound on output k |
+//! | `vizdaw.test.synth4` | instrument with 4 stereo outputs: notes on MIDI channel k sound on output k, all equally loud, or each as loud as its velocity while its Gain is above 1 |
 //! | `vizdaw.test.nan` | writes NaN into every block |
 //! | `vizdaw.test.bank` | passes audio through; 24 automatable parameters (ids 100–123) that only store their values |
 //! | `vizdaw.test.crasher` | crashes when activated: SIGSEGV, unless [`set_crash`] chose another way for its copy of the bundle |
 //! | `vizdaw.test.hanger` | never returns from activate |
 //! | `vizdaw.test.timer` | passes audio through; registers host timers and file descriptors (CLAP `timer-support`, `posix-fd-support`) on command: the unlisted `PARAM_TIMER_*`/`PARAM_FD_*` switches; it counts its callbacks, read back as parameter values. It has a headless embedded editor (CLAP `gui`, Cocoa, X11 or Win32) that draws nothing and reports what the host told it (`PARAM_GUI_*`) |
+//! | `vizdaw.test.echo` | repeats what comes in every [`ECHO_FRAMES`] frames, times its Gain, each repeat at half the level of the one before |
 //! | `vizdaw.test.gui` | passes audio through; on Linux, a real embedded X11 editor (CLAP `gui`): in `gui.create` it connects to the X server and registers a host timer and its connection's descriptor; it draws a [`GUI_COLOR`] child window under the host's parent, and from its first timer callback after `show` asks the host to grow it by [`GUI_GROW`] points (`request_resize`). On Windows, a real embedded Win32 editor: a child window under the host's parent whose hue turns on a `WM_TIMER` and inverts on a click, counting its paints and clicks (`gui_win32.rs`). What it saw reads back as `PARAM_GUI_*` values. On macOS it has no editor |
 //!
 //! Creating a CLAP plug-in gives the creating thread a thread-exit
@@ -73,11 +74,13 @@ pub enum Kind {
     Timer,
     /// Pass-through with a real X11 editor (Linux).
     Gui,
+    /// Echo at exactly half level.
+    Echo,
 }
 
 impl Kind {
     /// Every kind, in factory order.
-    pub const ALL: [Kind; 9] = [
+    pub const ALL: [Kind; 10] = [
         Kind::Gain,
         Kind::Ducker,
         Kind::Synth4,
@@ -87,6 +90,7 @@ impl Kind {
         Kind::Bank,
         Kind::Timer,
         Kind::Gui,
+        Kind::Echo,
     ];
 
     /// The CLAP plugin id.
@@ -101,6 +105,7 @@ impl Kind {
             Kind::Bank => "vizdaw.test.bank",
             Kind::Timer => "vizdaw.test.timer",
             Kind::Gui => "vizdaw.test.gui",
+            Kind::Echo => "vizdaw.test.echo",
         }
     }
 
@@ -115,6 +120,7 @@ impl Kind {
             Kind::Bank => "Test Bank",
             Kind::Timer => "Test Timer",
             Kind::Gui => "Test GUI",
+            Kind::Echo => "Test Echo",
         }
     }
 
@@ -129,6 +135,9 @@ impl Kind {
         }
     }
 }
+
+/// Frames from one repeat of the echo plugin to the next, at Gain 1.
+pub const ECHO_FRAMES: u32 = 24_000;
 
 /// Gain parameter id (0 … 2, default 1).
 pub const PARAM_GAIN: u32 = 0;
@@ -150,8 +159,15 @@ pub const PARAM_HARD_REALTIME: u32 = 4;
 /// `request_callback` when the write arrives on the audio thread). Reads
 /// the last `v` written.
 pub const PARAM_SELF_PRESET: u32 = 5;
+/// Test switch, not in the gain plugin's parameter list: while it is 1, the
+/// gain plugin tells the host that its settings changed (CLAP
+/// `state.mark_dirty`) each time its Gain is set, by automation too.
+pub const PARAM_REPORTS_GAIN: u32 = 6;
 /// The bank plugin's first parameter id (0 … 1, default 0).
 pub const PARAM_BANK_FIRST: u32 = 100;
+/// The state after which an instance of a CLAP test plugin refuses every
+/// state, its own old one too.
+pub const STATE_JAMS: &[u8] = b"VZJAM";
 /// How many parameters the bank plugin has (ids `PARAM_BANK_FIRST..+24`).
 pub const BANK_PARAMS: u32 = 24;
 
@@ -287,7 +303,7 @@ impl Entry for TestEntry {
 }
 
 struct TestFactory {
-    descriptors: [PluginDescriptor; 9],
+    descriptors: [PluginDescriptor; 10],
     /// Where the bundle was loaded from (the timer kind logs beside it).
     bundle: Option<std::path::PathBuf>,
 }

@@ -2,15 +2,17 @@
 //! "Modify Again". History is never saved with the project.
 
 use crate::command::strips::fill_new_eqs;
-use crate::command::{Command, Context, Report, apply_in};
+use crate::command::{Command, Context, MixerCmd, Report, apply_in};
 use crate::document::Document;
 use crate::error::{ModelError, Result};
 use crate::ids::{AnyId, PluginInstanceId, StateBlobId};
+use crate::looper::LoopPlace;
 use crate::mixer::PluginRef;
 use crate::modify::Modify;
 use crate::rule::SelectMode;
 use crate::selection::{Selection, ViewFilter};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// Milliseconds since the Unix epoch.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -193,7 +195,8 @@ pub fn request_label(name: &str) -> Result<(String, String)> {
 
 /// The most bytes of distinct plug-in state blobs the history holds across
 /// its past, present and future (each shared blob counted once). Past that,
-/// `trim` drops the oldest undo steps, keeping at least one.
+/// `trim` drops the oldest undo steps, keeping at least one, and counts them
+/// ([`History::take_dropped_for_size`]).
 pub const HISTORY_BLOB_BUDGET: usize = 256 * 1024 * 1024;
 
 /// Undo/redo stacks plus the selection and the last modification.
@@ -220,6 +223,9 @@ pub struct History {
     acting: bool,
     /// [`HISTORY_BLOB_BUDGET`], unless a test set a smaller one.
     blob_budget: usize,
+    /// Undo steps dropped for that budget since
+    /// [`History::take_dropped_for_size`].
+    dropped_for_size: usize,
 }
 
 impl History {
@@ -244,6 +250,7 @@ impl History {
             request: None,
             acting: false,
             blob_budget: HISTORY_BLOB_BUDGET,
+            dropped_for_size: 0,
         }
     }
 
@@ -254,8 +261,9 @@ impl History {
     }
 
     /// The EQ every new strip but master gets (plan 6g Rulings 5, 6; plan
-    /// 6g-2 Ruling 1); `None`: none. Read by each [`History::execute`];
-    /// undo and redo restore stored versions and never read it.
+    /// 6g-2 Ruling 1), except a bounced track's; `None`: none. Read by each
+    /// [`History::execute`]; undo and redo restore stored versions and
+    /// never read it.
     pub fn set_new_strip_eq(&mut self, plugin: Option<PluginRef>) {
         self.new_strip_eq = plugin;
     }
@@ -359,6 +367,12 @@ impl History {
         self.past.last().map(|v| &v.doc)
     }
 
+    /// The document right before the newest step, which may be inside a
+    /// group [`History::undo`] takes back as one.
+    pub fn before_last_step(&self) -> Option<&Document> {
+        self.past.last().map(|v| &v.doc)
+    }
+
     /// The document [`History::redo`] would bring back (none while a
     /// transaction is open).
     pub fn peek_redo(&self) -> Option<&Document> {
@@ -429,6 +443,14 @@ impl History {
             .is_some_and(|g| g.kind == GroupKind::Request)
     }
 
+    /// Whether the version before the next step may go when that step is
+    /// joined with others: a transaction or a group is open, or the step
+    /// opens a request's group. Loop files then stay in the pool, since no
+    /// version might list them afterwards; Remove Unused takes them out.
+    fn collapses_next_step(&self) -> bool {
+        self.txn.is_some() || self.group.is_some() || (self.acting && self.request.is_some())
+    }
+
     fn trim(&mut self) {
         if self.txn.is_some() || self.group.is_some() {
             return;
@@ -443,6 +465,33 @@ impl History {
         // blobs held are over it, but keep one step. Redo steps stay.
         while self.past.len() > 1 && self.blob_bytes() > self.blob_budget {
             self.past.remove(0);
+            self.dropped_for_size += 1;
+        }
+    }
+
+    /// Undo steps dropped because the settings held were over
+    /// [`HISTORY_BLOB_BUDGET`], since the last call. Those over the
+    /// history-depth setting do not count.
+    pub fn take_dropped_for_size(&mut self) -> usize {
+        std::mem::take(&mut self.dropped_for_size)
+    }
+
+    /// Plug-in settings equal to `bytes`, whose ID is `id`, that a past, the
+    /// present or a future version holds. The ID is only a hash: the bytes
+    /// decide.
+    fn held_blob(&self, id: StateBlobId, bytes: &[u8]) -> Option<Arc<[u8]>> {
+        (self.past.iter().chain([&self.present]).chain(&self.future))
+            .filter_map(|v| v.doc.state_arc(id))
+            .find(|held| held[..] == *bytes)
+    }
+
+    /// Makes `doc`, about to become a version, hold settings `id` in the
+    /// `Arc` the history has them in, if it has: equal settings then count
+    /// once in [`History::blob_bytes`].
+    fn share_blob(&self, doc: &mut Document, id: StateBlobId) {
+        let held = doc.state_arc(id).and_then(|b| self.held_blob(id, &b));
+        if let Some(held) = held {
+            doc.states_mut().insert(id, held);
         }
     }
 
@@ -453,7 +502,7 @@ impl History {
         let mut total = 0usize;
         for v in self.past.iter().chain([&self.present]).chain(&self.future) {
             for blob in v.doc.state_arcs() {
-                if seen.insert(std::sync::Arc::as_ptr(blob).cast::<u8>()) {
+                if seen.insert(Arc::as_ptr(blob).cast::<u8>()) {
                     total = total.saturating_add(blob.len());
                 }
             }
@@ -470,6 +519,8 @@ impl History {
     /// ([`History::set_new_strip_eq_note`]) is added to the warnings.
     /// Then Co-Producer's marks settle ([`crate::marks::settle`]): undo
     /// and redo restore whole versions, so they need nothing.
+    /// Loop files the step leaves unused go out of the pool with it, unless
+    /// a transaction or group is open.
     pub fn execute(&mut self, cmd: &Command, filter: &ViewFilter) -> Result<Report> {
         self.execute_copying(cmd, filter, &[])
     }
@@ -498,7 +549,19 @@ impl History {
             cmd,
         )?;
         applied.report.copied.extend_from_slice(copied);
-        if let Some(p) = &self.new_strip_eq {
+        if let Command::Mixer(MixerCmd::SetPluginState { slot, .. }) = cmd
+            && let Some(id) = applied.doc.plugin_slot(*slot).and_then(|s| s.state)
+        {
+            self.share_blob(&mut applied.doc, id);
+        }
+        if !self.collapses_next_step() {
+            let unused = crate::looper::drop_unused_media(&self.present.doc, &mut applied.doc);
+            let unused = unused.into_iter().map(AnyId::Media);
+            applied.report.removed.extend(unused);
+        }
+        // A bounced track's sound already went through its channel's EQ.
+        let bounced = matches!(cmd, Command::Bounce(_));
+        if let Some(p) = self.new_strip_eq.as_ref().filter(|_| !bounced) {
             let filled = fill_new_eqs(&mut applied.doc, &mut applied.report, p);
             if filled > 0
                 && let Some(note) = &self.new_strip_eq_note
@@ -567,7 +630,10 @@ impl History {
     /// then reverts the step with everything amended into it. Clears the
     /// redo stack when it changes the document. Answers the command's
     /// report, or `None`, changing nothing, when it may not amend; on an
-    /// error nothing changes.
+    /// error nothing changes. Loop files it leaves unused stay in the pool:
+    /// the version it replaces may be the only other one that lists them.
+    /// Plug-in settings it stores are not shared with the history's equal
+    /// ones (`share_blob`): no caller amends with settings.
     pub fn amend(
         &mut self,
         cmd: &Command,
@@ -671,6 +737,9 @@ impl History {
             .pop()
             .ok_or_else(|| ModelError::invalid("nothing to undo"))?;
         self.future.push(std::mem::replace(&mut self.present, prev));
+        if let Some(left) = self.future.last() {
+            crate::looper::keep_places(&left.doc, &mut self.present.doc);
+        }
         self.selection = self.selection.retain_existing(&self.present.doc);
         Ok(())
     }
@@ -688,6 +757,9 @@ impl History {
             .pop()
             .ok_or_else(|| ModelError::invalid("nothing to redo"))?;
         self.past.push(std::mem::replace(&mut self.present, next));
+        if let Some(left) = self.past.last() {
+            crate::looper::keep_places(&left.doc, &mut self.present.doc);
+        }
         self.selection = self.selection.retain_existing(&self.present.doc);
         Ok(())
     }
@@ -967,6 +1039,12 @@ impl History {
     /// Like [`History::capture_state`], but the slot's overlay becomes
     /// `keep` (its automated parameters' static values; see
     /// [`crate::state::capture_keeping`]).
+    ///
+    /// While a group has a step, the version its undo goes back to gets
+    /// both too, if the slot has the same settings there as in the present
+    /// one: what the plug-in changed since, no step has, and it would go
+    /// with the group. After a step of the group that changed the settings,
+    /// that version keeps its own.
     pub fn capture_state_keeping(
         &mut self,
         slot: PluginInstanceId,
@@ -978,8 +1056,62 @@ impl History {
                 "cannot capture plugin state inside a transaction",
             ));
         }
-        let (doc, id) = crate::state::capture_keeping(&self.present.doc, slot, bytes, keep)?;
+        let base = self.group_base_with_same_settings(slot);
+        let (mut doc, id) = crate::state::capture_keeping(&self.present.doc, slot, bytes, keep)?;
+        self.share_blob(&mut doc, id);
         self.present.doc = doc;
+        // The same blob, not a copy: the byte budget counts it once.
+        if let Some(bytes) = self.present.doc.state_arc(id)
+            && let Some(base) = base.and_then(|i| self.past.get_mut(i))
+        {
+            // An error leaves that version as it was.
+            let _ = crate::state::store(&mut base.doc, slot, bytes, keep);
+        }
         Ok(id)
+    }
+
+    /// Keeps where looper `slot`'s loops stand after presses, in the
+    /// present version, without an undo step (looper design, "Undo in the
+    /// app": starting and stopping are not steps). An empty loop is left
+    /// as it is: it is never on. Refused inside an open transaction.
+    pub fn capture_loops(&mut self, slot: PluginInstanceId, loops: [LoopPlace; 2]) -> Result<()> {
+        if self.txn.is_some() {
+            return Err(ModelError::invalid(
+                "cannot capture loops inside a transaction",
+            ));
+        }
+        let held = self
+            .present
+            .doc
+            .plugin_slot(slot)
+            .ok_or(ModelError::UnknownId(AnyId::Plugin(slot)))?;
+        let Some(old) = &held.looper else {
+            return Ok(());
+        };
+        let mut set = old.as_ref().clone();
+        for (l, place) in set.loops.iter_mut().zip(loops) {
+            if !l.layers.is_empty() {
+                l.on = place.on;
+                l.offset_beats = place.offset_beats;
+            }
+        }
+        if set == **old {
+            return Ok(());
+        }
+        crate::looper::check(&self.present.doc, &set)?;
+        self.present.doc.slot_mut(slot)?.looper = Some(Arc::new(set));
+        Ok(())
+    }
+
+    /// Where in `past` the version undo of the open group goes back to is,
+    /// when the group has a step and `slot` has the same plug-in, state and
+    /// overlay there as in the present version.
+    fn group_base_with_same_settings(&self, slot: PluginInstanceId) -> Option<usize> {
+        let start = self.group.as_ref()?.start;
+        let there = self.past.get(start)?.doc.plugin_slot(slot)?;
+        let here = self.present.doc.plugin_slot(slot)?;
+        let same =
+            there.plugin == here.plugin && there.state == here.state && there.params == here.params;
+        same.then_some(start)
     }
 }

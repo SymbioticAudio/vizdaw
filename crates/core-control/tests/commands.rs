@@ -5,10 +5,11 @@ mod support;
 use core_control::ErrorCode;
 use core_control::params::WindowRef;
 use core_control::protocol::{RawRequest, RequestId};
-use core_control::registry::{self, ArgValue, COMMANDS};
+use core_control::registry::{self, ArgValue, COMMANDS, Class};
 use core_control::request::{
     Button, COMMAND_NAMES, Command, CrashAnswer, Pointer, StateTarget, validate,
 };
+use core_control::track_flags;
 use core_control::wait::{self, DocFacts, Facts, WaitCondition};
 use serde_json::{Value, json};
 
@@ -395,13 +396,20 @@ fn the_drum_menu_commands_are_registered() {
     );
 }
 
+fn entering(step_entry: bool) -> core_control::bindings::KeyPlace {
+    core_control::bindings::KeyPlace {
+        step_entry,
+        step_editor: false,
+    }
+}
+
 /// Plan 7d Ruling 4: rewind and fast forward on ⇧, and ⇧. with keypad
 /// twins; during step entry Keypad+ stays Tie.
 #[test]
 fn rewind_and_fast_forward_have_their_keys() {
     use core_control::bindings::{Chord, Keymap};
     let k = Keymap::default();
-    let key = |t: &str, step: bool| k.lookup(Chord::parse(t).unwrap(), step, false);
+    let key = |t: &str, step: bool| k.lookup(Chord::parse(t).unwrap(), entering(step), false);
     assert_eq!(key("⇧,", false), Some("transport.rewind"));
     assert_eq!(key("Keypad-", false), Some("transport.rewind"));
     assert_eq!(key("⇧.", false), Some("transport.fast_forward"));
@@ -422,6 +430,8 @@ fn rewind_and_fast_forward_have_their_keys() {
             "edit.repeat",
             "edit.loop_regions",
             "help.search",
+            "editors.step_editor",
+            "editors.step_editor_window",
             "transport.rewind",
             "transport.fast_forward",
             "track.new_audio",
@@ -461,7 +471,7 @@ fn rewind_and_fast_forward_take_no_parameters() {
 fn every_transport_key_has_a_command() {
     use core_control::bindings::{Chord, Keymap};
     let k = Keymap::default();
-    let key = |t: &str| k.lookup(Chord::parse(t).unwrap(), false, false);
+    let key = |t: &str| k.lookup(Chord::parse(t).unwrap(), entering(false), false);
     for (text, id) in [
         ("Space", "transport.play_stop"),
         ("S", "transport.stop"),
@@ -551,8 +561,9 @@ fn step_entry_keys_are_live_only_in_step_entry() {
     use core_control::bindings::{Chord, Keymap};
     use core_control::registry::KeyContext;
     let k = Keymap::default();
-    let key =
-        |t: &str, step: bool, reserve: bool| k.lookup(Chord::parse(t).unwrap(), step, reserve);
+    let key = |t: &str, step: bool, reserve: bool| {
+        k.lookup(Chord::parse(t).unwrap(), entering(step), reserve)
+    };
     assert_eq!(key("T", false, false), Some("step.entry"));
     for (text, id) in [
         ("1", "step.whole"),
@@ -615,8 +626,10 @@ fn the_registry_has_unique_ids_and_answers_dialogs_by_parameter() {
     assert_eq!(ids.len(), COMMANDS.len(), "IDs are unique");
     assert_eq!(
         COMMANDS.len(),
-        338 - usize::from(!cfg!(feature = "multiq-install")),
-        "44 before plan 4f; 4f adds 51 transport, locator, record and key-binding commands and 13 step entry; 5a adds Project Settings, Import Audio and Convert Media; 5b adds the media pool's four and the Region menu's four; 5c adds record.set, record.recover, lane.set_input, lane.set_monitor and midi.inject; 5c-2 adds lane.track_synth, destination.set_return_latency and destination.measure_return; 5d-1 adds audio.set and destination.add_midi; 5e-1 adds automation.set_mode, automation.gesture and automation.suspend; 5e-2 adds the six automation.mode commands; 5f-1 adds transport.play, surface.add, surface.remove, surface.inject, surface.learn and surface.unlearn; 5f-2 adds file.bounce; 5f-3 adds region.open_external and region.reload_external; plan 7a: six ui.* commands; plan 7b: ui.theme; plan 7c: editors.audio_editor; plan 7d: transport.rewind and transport.fast_forward; plan tracks: track.new_audio, track.new_instrument, track.new_midi, track.duplicate, track.delete and track.rename; the Drum Grid turns drum.mark_lane's job on by itself, so it is gone (-1); 5g-1 adds lane.set_input_fx; 5g-1b adds destination.set_midi_mix; 5g-2 adds lane.set_mpe and destination.set_mpe; 6a adds file.import_midi, file.export_midi, file.export_midi_clip and file.interchange_report; 6b adds file.export_for_daw; 6c adds region.crossfade and region.remove_crossfade; 6d adds file.import_dawproject and file.export_dawproject; 6f adds file.import_aaf and file.export_aaf; 6g adds plugins.new_channel_eq and plugins.install_multiq; 6g-2 adds plugins.default_eq and mixer.new_bus; 8a adds settings.co_producer and file.open_copy; 5c-2 takes adds track.choose_take, track.rename_take and track.delete_take; 8b adds track.make_mine, mixer.make_mine, mixer.set_colour and window.song_notes, then settings.co_producer_answer; release-fixes adds automation.release_all, lane.set_output, region.set_fade_shape and destination.set_sound; 8c adds modify.quantize_notes, modify.transpose_notes, modify.velocity_notes, marker.add, marker.rename and marker.remove; 8d adds the twelve mixer edits and track.new_plugin_instrument; 8e adds automation.write; 8f adds settings.co_producer_metrics and settings.delete_time_records; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds transport.set_loop_range, transport.clear_loop_range and transport.loop_to_selection; Task 10b adds transport.insert_tempo and transport.insert_meter; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes and midi.write_controller; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.new, sequence.duplicate, sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move; gap slice Task 12 adds drum.rename_row; gap slice Task 14 adds sequence.set_reference, sequence.make_private_copy, sequence.flatten and sequence.re_point; gap slice Task 15 adds media.remove, file.set_song_info and transport.set_click; gap slice Task 16 adds mixer.set_sidechain and mixer.replace_insert; gap slice Task 17 adds plugins.set_enabled, transport.set_overdub, transport.set_punch, locator.set and locator.clear; gap slice Task 19 adds selection.set, sequence.show, media.users and plugins.rescan; Help slice Task 4 adds help.search, help.manual, help.shortcuts, help.show, help.print_shortcuts and keys.edit; MIDI effects Task 8a adds lane.set_fx_acts_on; midi-regions Task 12 adds edit.split_at_playhead; midi-regions Task 17 adds region.mute and region.create; Task 18 adds region.loop; Task 19 adds edit.join and region.join; plugin-suite Task 6 adds mixer.load_preset; plug-in panels adds plugins.show_panels; Thin Automation adds automation.thin and its three menu commands; Track steps add track.select_previous and track.select_next, and drum.set_row_note changes a row's note; edit.loop_regions; edit.repeat; the four editors.tool_ commands pick a tool; help.save_log; mixer.reset_loudness"
+        415 - usize::from(!cfg!(feature = "multiq-install"))
+            // Hiding and locking tracks.
+            + track_flags::IDS.len(),
+        "44 before plan 4f; 4f adds 51 transport, locator, record and key-binding commands and 13 step entry; 5a adds Project Settings, Import Audio and Convert Media; 5b adds the media pool's four and the Region menu's four; 5c adds record.set, record.recover, lane.set_input, lane.set_monitor and midi.inject; 5c-2 adds lane.track_synth, destination.set_return_latency and destination.measure_return; 5d-1 adds audio.set and destination.add_midi; 5e-1 adds automation.set_mode, automation.gesture and automation.suspend; 5e-2 adds the six automation.mode commands; 5f-1 adds transport.play, surface.add, surface.remove, surface.inject, surface.learn and surface.unlearn; 5f-2 adds file.bounce; 5f-3 adds region.open_external and region.reload_external; plan 7a: six ui.* commands; plan 7b: ui.theme; plan 7c: editors.audio_editor; plan 7d: transport.rewind and transport.fast_forward; plan tracks: track.new_audio, track.new_instrument, track.new_midi, track.duplicate, track.delete and track.rename; the Drum Grid turns drum.mark_lane's job on by itself, so it is gone (-1); 5g-1 adds lane.set_input_fx; 5g-1b adds destination.set_midi_mix; 5g-2 adds lane.set_mpe and destination.set_mpe; 6a adds file.import_midi, file.export_midi, file.export_midi_clip and file.interchange_report; 6b adds file.export_for_daw; 6c adds region.crossfade and region.remove_crossfade; 6d adds file.import_dawproject and file.export_dawproject; 6f adds file.import_aaf and file.export_aaf; 6g adds plugins.new_channel_eq and plugins.install_multiq; 6g-2 adds plugins.default_eq and mixer.new_bus; 8a adds settings.co_producer and file.open_copy; 5c-2 takes adds track.choose_take, track.rename_take and track.delete_take; 8b adds track.make_mine, mixer.make_mine, mixer.set_colour and window.song_notes, then settings.co_producer_answer; release-fixes adds automation.release_all, lane.set_output, region.set_fade_shape and destination.set_sound; 8c adds modify.quantize_notes, modify.transpose_notes, modify.velocity_notes, marker.add, marker.rename and marker.remove; 8d adds the twelve mixer edits and track.new_plugin_instrument; 8e adds automation.write; 8f adds settings.co_producer_metrics and settings.delete_time_records; groups-vcas-transport adds seven group commands, seven VCA commands, the three click commands, ui.set_transport_bar and ui.reset_transport_bar; Task 12 adds ui.customize_transport; small-fixes Task 4 adds destination.edit_midi; stems-import Task 8 adds track.set_instrument and Task 10 file.import_stems; slice s88 Task 10 adds transport.set_loop_range, transport.clear_loop_range and transport.loop_to_selection; Task 10b adds transport.insert_tempo and transport.insert_meter; automation-curves Task 12b adds automation.set_shape, ui.tempo_lane and ui.automation_lane; gap slice Task 6 adds track.set_flags, mixer.rename_strip, lane.set_destination, lane.set_play_quantize and lane.set_play_shift; gap slice Task 7 adds region.set_gain, region.rename, region.move, region.trim, region.split, region.delete and region.set_fades; gap slice Task 8 adds midi.write_notes, midi.delete_notes, midi.move_notes, midi.set_notes and midi.write_controller; gap slice Task 9 adds modify.move_notes, modify.length_notes, modify.humanize_notes and modify.thin_notes; gap slice Task 10 adds sequence.new, sequence.duplicate, sequence.rename, sequence.delete, sequence.set_comment and sequence.set_key_slot; gap slice Task 11 adds transport.set_tempo, transport.set_meter, transport.remove_tempo, transport.remove_meter and marker.move; gap slice Task 12 adds drum.rename_row; gap slice Task 14 adds sequence.set_reference, sequence.make_private_copy, sequence.flatten and sequence.re_point; gap slice Task 15 adds media.remove, file.set_song_info and transport.set_click; gap slice Task 16 adds mixer.set_sidechain and mixer.replace_insert; gap slice Task 17 adds plugins.set_enabled, transport.set_overdub, transport.set_punch, locator.set and locator.clear; gap slice Task 19 adds selection.set, sequence.show, media.users and plugins.rescan; Help slice Task 4 adds help.search, help.manual, help.shortcuts, help.show, help.print_shortcuts and keys.edit; MIDI effects Task 8a adds lane.set_fx_acts_on; midi-regions Task 12 adds edit.split_at_playhead; midi-regions Task 17 adds region.mute and region.create; Task 18 adds region.loop; Task 19 adds edit.join and region.join; plugin-suite Task 6 adds mixer.load_preset; plug-in panels adds plugins.show_panels; Thin Automation adds automation.thin and its three menu commands; Track steps add track.select_previous and track.select_next, and drum.set_row_note changes a row's note; edit.loop_regions; edit.repeat; the four editors.tool_ commands pick a tool; help.save_log; mixer.reset_loudness; the looper adds looper.loop_1, looper.loop_2, looper.stop, looper.clear, looper.clear_all, looper.undo_layer, looper.redo_layer, looper.reverse, looper.half, looper.to_track, looper.set_length, looper.set_level and looper.set_option; Tap Tempo adds transport.tap_tempo; Bounce in Place adds track.bounce_in_place and region.bounce_in_place; patterns add pattern.get, pattern.create, pattern.set_steps, pattern.set_row, pattern.add_row, pattern.remove_row, pattern.row_up, pattern.row_down, pattern.spread, pattern.turn, pattern.set_swing, pattern.to_notes and pattern.from_notes; the Step Editor adds editors.step_editor, editors.step_editor_window, pattern.select, pattern.next_row, pattern.previous_row, pattern.next_step, pattern.previous_step, pattern.next_bar, pattern.previous_bar, pattern.show_repeats, pattern.toggle_step, pattern.velocity_up, pattern.velocity_down, pattern.repeats_up, pattern.repeats_down, pattern.longer, pattern.shorter, pattern.next_size, pattern.rename_row, pattern.change_note, pattern.hit_length, pattern.mute_row, pattern.fewer_hits, pattern.more_hits, pattern.swing_up and pattern.swing_down; pads adds pattern.step_1 to pattern.step_16; own presets add mixer.save_preset, mixer.rename_preset, mixer.delete_preset and plugins.show_presets_folder"
     );
     for c in COMMANDS {
         // snake_case words (a locator's number too), a dot after the group.
@@ -1790,7 +1803,7 @@ fn automation_commands_check_their_params() {
     );
 }
 
-/// Plan 5e-2 Task 4: the mode commands are Automation menu items with no
+/// Plan 5e-2 Task 4: the mode commands are Track › Automation items with no
 /// parameters; Suspend Automation is a menu item now.
 #[test]
 fn automation_menu_commands_take_no_params() {
@@ -4541,6 +4554,11 @@ fn help_params_are_checked() {
         e.message
     );
     assert!(run("help.show", json!({"command": "window.mixer"})).is_ok());
+    // A command the app does not offer yet is unknown here.
+    for id in ["help.show", "keys.edit"] {
+        let r = run(id, json!({"command": "track.hide"}));
+        assert_eq!(r.is_ok(), track_flags::OFFERED, "{id}: {r:?}");
+    }
     assert!(run("keys.edit", json!({"command": "nope.x"})).is_err());
     assert!(run("help.show", json!({})).is_err());
     assert!(run("help.manual", json!({"page": "mixer#sends"})).is_ok());
@@ -4553,4 +4571,95 @@ fn help_params_are_checked() {
     assert!(run("help.search", json!({"query": "pan"})).is_ok());
     assert!(run("help.search", json!({"query": "a".repeat(200)})).is_ok());
     assert!(run("help.search", json!({"query": "a".repeat(201)})).is_err());
+}
+
+/// Loop outputs, Task 6.
+#[test]
+fn the_loop_output_commands_check_their_params() {
+    let run = |id: &str, params: Value| ("command.run", json!({"id": id, "params": params}));
+    let refused = |id: &str, params: Value| {
+        let (method, v) = run(id, params);
+        let (code, message) = err(method, v);
+        assert_eq!(code, ErrorCode::InvalidParams, "{message}");
+        message
+    };
+    let set = "looper.set_output";
+    let m = refused(set, json!({"to": "bus"}));
+    assert!(m.contains("give `bus`, the bus's ID"), "{m}");
+    for to in ["master", "channel"] {
+        let m = refused(set, json!({"to": to, "bus": 5}));
+        assert!(m.contains("`bus` goes only with `to` bus"), "{m}");
+    }
+    let m = refused(set, json!({"to": "speakers"}));
+    assert!(m.contains("`to`"), "{m}");
+    let m = refused(set, json!({}));
+    assert!(m.contains("`to`"), "{m}");
+    for (id, params) in [
+        (set, json!({"to": "master", "loop": 3})),
+        ("looper.next_output", json!({"loop": 3})),
+    ] {
+        let m = refused(id, params);
+        assert!(m.contains("`loop`"), "{id}: {m}");
+    }
+    for (id, params) in [
+        (set, json!({"to": "channel"})),
+        (set, json!({"slot": 3, "loop": 2, "to": "master"})),
+        (set, json!({"slot": 3, "loop": 1, "to": "bus", "bus": 5})),
+        ("looper.next_output", json!({})),
+        ("looper.next_output", json!({"slot": 3, "loop": 2})),
+    ] {
+        let (method, v) = run(id, params);
+        ok(method, v);
+    }
+    let titles = [set, "looper.next_output"].map(|id| {
+        let c = core_control::registry::find(id).unwrap();
+        assert!(!c.menu_item && c.menu == "Looper", "{id}");
+        c.title
+    });
+    assert_eq!(titles, ["Set Loop Output", "Next Loop Output"]);
+}
+
+#[test]
+fn bounce_in_place_is_two_commands() {
+    let spec = |id| registry::find(id).unwrap_or_else(|| panic!("{id} is not registered"));
+    let names = |id| -> Vec<&str> { spec(id).params.iter().map(|p| p.name).collect() };
+    let [track, region] = ["track.bounce_in_place", "region.bounce_in_place"];
+    assert_eq!(names(track), ["seq", "lane", "lanes", "without_missing"]);
+    assert_eq!(names(region), ["seq", "events", "without_missing"]);
+    for (id, menu) in [(track, "Track"), (region, "Region")] {
+        let c = spec(id);
+        assert_eq!((c.menu, c.title), (menu, "Bounce in Place"));
+        assert_eq!((c.class, c.shortcut), (Class::Change, None), "{id}");
+        assert!(c.document && !c.help.is_empty(), "{id}");
+        assert!(c.params.iter().all(|p| !p.required), "{id}");
+        let [ask] = c.dialogs else {
+            panic!("{id}: {:?}", c.dialogs)
+        };
+        assert_eq!((ask.name, ask.always), ("Bounce in Place", false));
+        assert_eq!(ask.answered_by, ["without_missing"]);
+    }
+    // The region menu is no menu of the menu bar.
+    assert!(spec(track).menu_item && !spec(region).menu_item);
+}
+
+/// Sixteen commands for pads: no values, no menu item, no key of their own,
+/// and none for Co-Producer.
+#[test]
+fn a_pad_has_a_command_for_each_step() {
+    let steps: Vec<_> = (1..=16)
+        .map(|n| registry::find(&format!("pattern.step_{n}")).expect("a command"))
+        .collect();
+    for (i, c) in steps.iter().enumerate() {
+        assert_eq!(
+            (c.menu, c.title),
+            ("Pattern", format!("Step {}", i + 1).as_str())
+        );
+        assert!(c.params.is_empty() && c.dialogs.is_empty(), "{}", c.id);
+        assert!(c.shortcut.is_none() && c.extra_keys.is_empty(), "{}", c.id);
+        assert!(!c.menu_item && c.document, "{}", c.id);
+        assert_eq!(c.class, registry::Class::Refused, "{}", c.id);
+        assert_eq!(c.context, registry::KeyContext::Global, "{}", c.id);
+    }
+    assert!(registry::find("pattern.step_0").is_none());
+    assert!(registry::find("pattern.step_17").is_none());
 }

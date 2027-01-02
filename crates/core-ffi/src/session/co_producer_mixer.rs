@@ -2,23 +2,28 @@
 //! `session.rs`: that file gains only `mod co_producer_mixer;` and the
 //! one-line hooks these tasks name.
 
-use super::{Inner, Session, edit_open_busy, records_busy};
+use super::{Inner, Session, edit_open_busy, presets, records_busy};
+use crate::co_producer_branches::Playhead;
 use crate::control::ControlArg;
 use crate::error::VizError;
 use crate::guard::ffi_guard;
 use crate::host;
+use crate::media::OfflineReasonRow;
 use crate::mixer_chores::{
-    BUILT_IN_SYNTH, MAX_PARAMS, PluginLookup, plugin_ref_text, resolve_plugin, step_label,
+    BUILT_IN_SYNTH, MAX_PARAMS, NotThere, PluginLookup, plugin_ref_text, resolve_plugin, step_label,
 };
 use crate::plugins;
+use crate::presets::PresetFile;
 use crate::snapshot::{DocSnapshot, ParamRow};
-use core_control::registry::{self, ArgValue, GROUP_IDS, MIXER_IDS};
+use core_control::registry::{self, ArgValue, GROUP_IDS, MIXER_IDS, PRESET_IDS};
 use core_host::PluginKind;
 use core_model::command::{Command, MixerCmd};
 use core_model::diff::shown_name;
-use core_model::ids::PluginInstanceId;
+use core_model::document::Document;
+use core_model::ids::{MediaId, PluginInstanceId};
 use core_model::mixer::{ParamId, PluginRef};
 use core_model::selection::ViewFilter;
+use std::collections::BTreeMap;
 
 /// Slot `slot`'s parameters in session `session`'s plug-in host, hidden
 /// ones included; `None` while it is not running. Reads only.
@@ -56,6 +61,49 @@ impl PluginLookup for LiveLookup {
         .ok()
         .flatten()
     }
+
+    fn own_preset(&self, plugin: &PluginRef, name: &str) -> Result<PresetFile, VizError> {
+        presets::commands::read_for_preview(plugin, name)
+    }
+}
+
+/// [`LiveLookup`] for a preview, which also knows where the song is.
+pub(super) struct PreviewLookup<'a> {
+    pub(super) live: LiveLookup,
+    pub(super) playhead: Option<Playhead>,
+    pub(super) offline: &'a BTreeMap<MediaId, OfflineReasonRow>,
+    /// Whether a Bounce in Place may start now.
+    pub(super) bounce_waits: Result<(), VizError>,
+}
+
+impl PluginLookup for PreviewLookup<'_> {
+    fn resolve(&self, text: &str, want: PluginKind) -> Result<PluginRef, VizError> {
+        self.live.resolve(text, want)
+    }
+
+    fn params(&self, slot: PluginInstanceId) -> Option<Vec<ParamRow>> {
+        self.live.params(slot)
+    }
+
+    fn has_sidechain_input(&self, slot: PluginInstanceId) -> Option<bool> {
+        self.live.has_sidechain_input(slot)
+    }
+
+    fn own_preset(&self, plugin: &PluginRef, name: &str) -> Result<PresetFile, VizError> {
+        self.live.own_preset(plugin, name)
+    }
+
+    fn playhead(&self) -> Option<Playhead> {
+        self.playhead
+    }
+
+    fn missing(&self, doc: &Document) -> Result<NotThere, VizError> {
+        self.bounce_waits.clone()?;
+        Ok(NotThere {
+            slots: super::bounce_in_place::failed_plugins(self.live.0, doc)?,
+            media: self.offline.clone(),
+        })
+    }
 }
 
 /// `track.set_instrument` is `Busy` while `inner` records: it changes where
@@ -89,6 +137,9 @@ pub struct CoProducerParamsRow {
     /// (plugin-suite Task 7); empty for every other plug-in.
     #[uniffi(default)]
     pub presets: Vec<String>,
+    /// The user's own presets for the plug-in, by name; none for a looper.
+    #[uniffi(default)]
+    pub your_presets: Vec<String>,
 }
 
 /// Co-Producer's reads of the mixer (plan 8d Task 3).
@@ -96,16 +147,18 @@ pub struct CoProducerParamsRow {
 impl Session {
     /// Slot `slot`'s plug-in and parameters (Ruling 3): `Err` "This song
     /// has no slot <n>." for a slot this document lacks. Reads the host as
-    /// [`Session::params`] does, and changes nothing.
+    /// [`Session::params`] does, and changes nothing. The user's presets
+    /// are read from their files' headers.
     pub fn co_producer_params(&self, slot: u64) -> Result<CoProducerParamsRow, VizError> {
         ffi_guard(|| {
             let inner = self.lock_inner();
             let id = PluginInstanceId(slot);
-            let Some(p) = inner.doc().plugin_slot(id) else {
+            let Some(p) = inner.doc().plugin_slot(id).cloned() else {
                 return Err(VizError::Model {
                     message: format!("This song has no slot {slot}."),
                 });
             };
+            drop(inner);
             let plugin = plugin_ref_text(&p.plugin);
             let params = running_params(self.id, id)?.map(|rows| {
                 rows.into_iter()
@@ -124,6 +177,7 @@ impl Session {
                 running: params.is_some(),
                 params: params.unwrap_or_default(),
                 presets,
+                your_presets: presets::commands::own_names(&p.plugin),
             })
         })
     }
@@ -143,10 +197,15 @@ impl Session {
     /// destination and its track in the same step (`seq` absent: the
     /// selected sequence; `after` absent: the end). `Busy` while an edit
     /// is open (and, for a new track or `track.set_instrument`, while
-    /// recording).
+    /// recording). A preset command ([`PRESET_IDS`] too) reads or writes its
+    /// file before this returns: [`Session::preset_command`] does it off the
+    /// main thread.
     pub fn run_mixer(&self, id: String, args: Vec<ControlArg>) -> Result<DocSnapshot, VizError> {
         ffi_guard(|| {
-            if !MIXER_IDS.contains(&id.as_str()) && !GROUP_IDS.contains(&id.as_str()) {
+            if ![MIXER_IDS, GROUP_IDS, PRESET_IDS]
+                .iter()
+                .any(|ids| ids.contains(&id.as_str()))
+            {
                 let shown: String = id.chars().take(64).collect();
                 return Err(bad(format!(
                     "{} is not a mixer command.",
@@ -157,6 +216,9 @@ impl Session {
                 .map(|spec| spec.title)
                 .ok_or_else(|| bad(format!("{id} is not a mixer command.")))?;
             let args = crate::co_producer::validated(&id, &args)?;
+            if presets::commands::is_command(&id) {
+                return self.run_preset(&id, &args);
+            }
             if id == "track.new_plugin_instrument" {
                 return self.new_plugin_instrument(title, &args);
             }

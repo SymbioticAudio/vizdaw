@@ -135,7 +135,8 @@ fn a_stable_change_starts_one_import() {
         r.m.banners().contains(&ProjectBanner::Job {
             id: 5001,
             kind: JobKindRow::ExternalEdit,
-            progress: 0.4
+            progress: 0.4,
+            text: "Importing the external edit…".into(),
         }),
         "the job's banner"
     );

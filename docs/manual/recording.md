@@ -19,6 +19,7 @@ An audio take is drawn on the track as it records. Stop ends the pass and keeps 
 
 Recording either replaces what is on the track in the record range, or adds to it.
 [[cmd:transport.overdub]] switches between the two. The Replace/Overdub item on the transport bar shows which is on. [[cmd:transport.set_overdub]] sets it by command. Overdub adds new MIDI to the old; for audio, the new take plays over the old.
+Over a [pattern](step-editor.md), Overdub gives the new notes a region of their own, and Replace takes the pattern out of the range you recorded.
 
 ## Punch in and out
 
@@ -59,6 +60,11 @@ The record options show how much time is left.
 ## Record an external synth
 
 To record the audio of a hardware synth that a MIDI track plays, use **Track Synth…** in the MIDI track's header menu. See [MIDI Devices and Setup](midi-devices.md).
+
+## Recording and locked tracks
+
+A track locked with [[cmd:track.lock]] cannot be armed or recorded onto, and Step Entry does not start on it. A track that is being recorded cannot be locked or hidden until you stop.
+If you lock the Step Entry track, the next step is refused and the position stays where it is. Unlock the track to go on.
 
 ## Recordings saved after a crash
 

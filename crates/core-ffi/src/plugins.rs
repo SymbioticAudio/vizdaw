@@ -11,6 +11,7 @@ use crate::guard::lock;
 use core_engine::backend::MAX_FRAMES;
 use core_host::OfflineRender;
 use core_host::PluginHost;
+use core_host::builtin::looper::LoopStore;
 use core_host::catalog::HostMarks;
 use core_host::shelf::ShelfFactory;
 use core_model::document::Document;
@@ -46,6 +47,127 @@ struct BounceEntry {
     problems: Arc<Mutex<Vec<String>>>,
     /// Every slot's plugin name, for the problems.
     names: BTreeMap<PluginInstanceId, String>,
+    /// What the host was made with.
+    config: (f64, u32),
+    /// Where the job asks for new copies.
+    again: Arc<NewCopies>,
+}
+
+impl BounceEntry {
+    fn new(session: u64, doc: &Document, config: (f64, u32)) -> Result<BounceEntry, VizError> {
+        let mut host = PluginHost::new(config.0, config.1).map_err(|e| VizError::Engine {
+            message: e.to_string(),
+        })?;
+        #[cfg(target_os = "macos")]
+        host.add_format(Box::new(platform_macos::au::AuFormat::new()));
+        let mut marks = HostMarks::default();
+        catalog::apply(&mut host, &mut marks);
+        host.set_offline_render(true);
+        host.sync(doc);
+        let mut names = BTreeMap::new();
+        for d in doc.instruments().values() {
+            if let core_model::document::DestKind::PluginInstrument { slot } = &d.kind {
+                names.insert(slot.id, slot.plugin.name.clone());
+            }
+        }
+        for (_, slot) in doc.mixer().slots() {
+            names.insert(slot.id, slot.plugin.name.clone());
+        }
+        Ok(BounceEntry {
+            session,
+            host,
+            ready: Arc::new(AtomicBool::new(false)),
+            problems: Arc::new(Mutex::new(Vec::new())),
+            names,
+            config,
+            again: Arc::default(),
+        })
+    }
+
+    /// What its job gets, for `doc`.
+    fn copies(&self, token: u64, doc: &Document) -> BounceCopies {
+        let slots = doc.mixer().slots();
+        let loopers = slots.filter_map(|(_, s)| Some((s.id, self.host.looper(s.id)?)));
+        BounceCopies {
+            token,
+            factory: self.host.factory(),
+            ready: Arc::clone(&self.ready),
+            problems: Arc::clone(&self.problems),
+            loopers: loopers.collect(),
+            again: Arc::clone(&self.again),
+        }
+    }
+
+    /// Lets every copy go. A host whose processors are still out waits in
+    /// `closing`.
+    fn end(mut self, closing: &mut Vec<(PluginHost, Instant)>) {
+        self.host.sync(&Document::new());
+        self.host.idle();
+        if self.host.retiring() > 0 {
+            closing.push((self.host, Instant::now()));
+        }
+    }
+
+    /// Puts new copies in its place when the job asked for them.
+    fn renew(&mut self, token: u64, closing: &mut Vec<(PluginHost, Instant)>) {
+        let Some(doc) = self.again.wanted() else {
+            return;
+        };
+        let made = BounceEntry::new(self.session, &doc, self.config).map(|new| {
+            let again = Arc::clone(&self.again);
+            std::mem::replace(self, BounceEntry { again, ..new }).end(closing);
+            self.copies(token, &doc)
+        });
+        self.again.give(made.map_err(|e| e.to_string()));
+    }
+}
+
+/// How a job that renders more than once gets new plugin copies for the next
+/// render: a plug-in keeps what automation did to it. The copies it has end
+/// then. They are made by [`tick_bounces`], on the window's thread.
+#[derive(Default)]
+pub struct NewCopies(Mutex<Asked>);
+
+#[derive(Default)]
+enum Asked {
+    #[default]
+    Nothing,
+    For(Box<Document>),
+    Made(Box<Result<BounceCopies, String>>),
+}
+
+impl NewCopies {
+    /// Asks for copies for `doc`. The engine that has the old ones is gone.
+    pub(crate) fn ask(&self, doc: Document) {
+        *lock(&self.0) = Asked::For(Box::new(doc));
+    }
+
+    /// The copies that were asked for, once they are there.
+    pub(crate) fn take(&self) -> Option<Result<BounceCopies, String>> {
+        let mut asked = lock(&self.0);
+        match std::mem::take(&mut *asked) {
+            Asked::Made(made) => Some(*made),
+            other => {
+                *asked = other;
+                None
+            }
+        }
+    }
+
+    fn wanted(&self) -> Option<Document> {
+        let mut asked = lock(&self.0);
+        match std::mem::take(&mut *asked) {
+            Asked::For(doc) => Some(*doc),
+            other => {
+                *asked = other;
+                None
+            }
+        }
+    }
+
+    fn give(&self, made: Result<BounceCopies, String>) {
+        *lock(&self.0) = Asked::Made(Box::new(made));
+    }
 }
 
 #[derive(Default)]
@@ -69,6 +191,10 @@ pub struct BounceCopies {
     pub ready: Arc<AtomicBool>,
     /// The copies that do not render offline (filled before `ready`).
     pub problems: Arc<Mutex<Vec<String>>>,
+    /// The copies' loopers, whose loops the bounce fills in.
+    pub loopers: Vec<(PluginInstanceId, Arc<LoopStore>)>,
+    /// Asks for copies for another render.
+    pub again: Arc<NewCopies>,
 }
 
 thread_local! {
@@ -264,60 +390,30 @@ pub fn start_bounce(
             message: "bounce plugins from the window's thread".into(),
         });
     }
-    let mut host = PluginHost::new(rate, max).map_err(|e| VizError::Engine {
-        message: e.to_string(),
-    })?;
-    #[cfg(target_os = "macos")]
-    host.add_format(Box::new(platform_macos::au::AuFormat::new()));
-    let mut marks = HostMarks::default();
-    catalog::apply(&mut host, &mut marks);
-    host.set_offline_render(true);
-    host.sync(doc);
-    let mut names = BTreeMap::new();
-    for d in doc.instruments().values() {
-        if let core_model::document::DestKind::PluginInstrument { slot } = &d.kind {
-            names.insert(slot.id, slot.plugin.name.clone());
-        }
-    }
-    for (_, slot) in doc.mixer().slots() {
-        names.insert(slot.id, slot.plugin.name.clone());
-    }
-    let ready = Arc::new(AtomicBool::new(false));
-    let problems = Arc::new(Mutex::new(Vec::new()));
-    let factory = host.factory();
+    let entry = BounceEntry::new(session, doc, (rate, max))?;
     REGISTRY.with(|r| {
         let mut r = r.try_borrow_mut().map_err(|_| busy())?;
         r.next_bounce += 1;
         let token = r.next_bounce;
-        r.bounces.insert(
-            token,
-            BounceEntry {
-                session,
-                host,
-                ready: Arc::clone(&ready),
-                problems: Arc::clone(&problems),
-                names,
-            },
-        );
-        Ok(BounceCopies {
-            token,
-            factory,
-            ready,
-            problems,
-        })
+        let copies = entry.copies(token, doc);
+        r.bounces.insert(token, entry);
+        Ok(copies)
     })
 }
 
 /// Services the bounce copies (`Session::idle`): their loads finish here;
 /// once nothing is loading, the copies that do not render offline go to
-/// the bounce's problems and `ready` is set (Rulings 6, T3-1, T3-2).
+/// the bounce's problems and `ready` is set (Rulings 6, T3-1, T3-2). New
+/// copies a job asked for ([`NewCopies`]) are made here.
 /// Skipped while the registry is busy.
 pub fn tick_bounces() {
     REGISTRY.with(|r| {
         let Ok(mut r) = r.try_borrow_mut() else {
             return;
         };
-        for b in r.bounces.values_mut() {
+        let r = &mut *r;
+        for (token, b) in &mut r.bounces {
+            b.renew(*token, &mut r.closing);
             b.host.idle();
             if b.ready.load(Ordering::SeqCst) || b.host.pending() > 0 {
                 continue;
@@ -349,12 +445,8 @@ pub fn end_bounce(token: u64) {
             PENDING_ENDS.with(|p| p.borrow_mut().push(token));
             return;
         };
-        if let Some(mut b) = r.bounces.remove(&token) {
-            b.host.sync(&Document::new());
-            b.host.idle();
-            if b.host.retiring() > 0 {
-                r.closing.push((b.host, Instant::now()));
-            }
+        if let Some(b) = r.bounces.remove(&token) {
+            b.end(&mut r.closing);
         }
     });
 }

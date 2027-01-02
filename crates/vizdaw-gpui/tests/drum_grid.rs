@@ -13,7 +13,7 @@ use gpui::{
 use vizdaw_app::arrangement::RULER_HEIGHT;
 use vizdaw_app::drum_grid::{DrumRowKey, DrumView, MAX_TREE_ITEMS, drum_quantize_choices};
 use vizdaw_app::editor::{DetailEditorKind, EditorTarget, PaneView, Tool};
-use vizdaw_app::testing::{FakeSession, demo_fake, drum_fake, lane_row, roll_fake};
+use vizdaw_app::testing::{FakeSession, beat_row, demo_fake, drum_fake, lane_row, roll_fake};
 use vizdaw_app::{DocSession as _, DocumentStore};
 use vizdaw_ffi::drum::{DrumEdit, DrumPaintHitRow};
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneEdit, LaneRef};
@@ -1119,6 +1119,42 @@ fn leaving_the_pane_ends_the_rename_without_renaming(cx: &mut TestAppContext) {
     assert!(s.edits().is_empty(), "{:?}", s.edits());
 }
 
+/// A locked track's row is selected by a press on its header, and a drag
+/// ends at its first move: no drop line, one message, no edit.
+#[gpui::test]
+fn a_locked_tracks_row_header_does_not_drag(cx: &mut TestAppContext) {
+    let mut s = drums_grid(cx);
+    s.update_model(|d| {
+        d.edit(EditCommand::Lane {
+            edit: LaneEdit::SetLocked {
+                seq: 3,
+                lanes: vec![40],
+                locked: true,
+            },
+        });
+    });
+    let (edits, sets) = (s.edits().len(), s.model(|d| d.status_sets()));
+    let from = s.header_at(20., 30.);
+    s.down(from);
+    assert_eq!(
+        s.model(|d| d.drum_selected_row()),
+        Some(DrumRowKey { lane: 40, row: 1 })
+    );
+    assert_eq!(s.model(|d| d.status_sets()), sets);
+    for y in [60., 80., 95.] {
+        let to = s.header_at(20., y);
+        s.move_to(to);
+        assert_eq!(s.model(|d| d.status_sets()), sets + 1);
+        let dragging = s.window.read_with(&s.cx, |v, _| v.drum_row_dragging());
+        assert!(!dragging.unwrap());
+    }
+    let to = s.header_at(20., 95.);
+    s.up(to);
+    assert_eq!(s.edits().len(), edits, "{:?}", s.edits());
+    let said = s.model(|d| d.status().map(str::to_owned)).unwrap();
+    assert!(said.ends_with(" is locked. Nothing was changed."), "{said}");
+}
+
 /// Review Focus 1.
 #[gpui::test]
 fn escape_during_a_row_header_drag_drops_nothing(cx: &mut TestAppContext) {
@@ -1506,4 +1542,156 @@ fn the_drum_grids_ruler_shows_and_edits_the_loop(cx: &mut TestAppContext) {
     s.up(from);
     assert!(s.fake.calls().iter().any(|c| c.starts_with("locate(")));
     assert_eq!(loop_edits(&s.fake).len(), 2);
+}
+
+/// Track `lane` hides, by a change from elsewhere.
+fn hide(s: &mut Setup, lane: u64) {
+    let mut rows = s.fake.lanes_of(3);
+    rows.iter_mut().find(|l| l.id == lane).unwrap().hidden = true;
+    s.fake.set_lanes(3, rows);
+    s.update_model(|d| {
+        let mut next = d.snapshot().clone();
+        next.version += 1;
+        d.apply(next);
+    });
+}
+
+/// A row's name typed when its track hides is kept.
+#[gpui::test]
+fn a_typed_row_name_is_kept_when_its_track_hides(cx: &mut TestAppContext) {
+    let mut s = drums_grid(cx);
+    s.update_model(|d| {
+        d.open_detail(
+            EditorTarget::Sequence { seq: 3 },
+            Some(DetailEditorKind::DrumGrid),
+        )
+    });
+    let snare = s.header_at(20., 50.);
+    s.click_at(snare, 2);
+    assert_eq!(s.drum_renaming(), Some(DrumRowKey { lane: 40, row: 2 }));
+    s.cx.simulate_input("Rim");
+    hide(&mut s, 40);
+    assert_eq!(s.drum_renaming(), None);
+    let named = drum(DrumEdit::RenameRow {
+        seq: 3,
+        lane: 40,
+        row: 2,
+        name: "Rim".into(),
+    });
+    assert_eq!(s.edits().last(), Some(&named));
+}
+
+// MARK: Patterns
+
+#[gpui::test]
+fn the_drum_grid_shows_a_patterns_hits_dimmed(cx: &mut TestAppContext) {
+    let f = drum_fake();
+    f.set_events(3, 40, vec![beat_row(5, 0, 1)]);
+    let mut s = setup(cx, f);
+    let target = EditorTarget::Lane { seq: 3, lane: 40 };
+    s.update_model(|d| d.open_detail(target, Some(DetailEditorKind::DrumGrid)));
+    let drawn = |s: &mut Setup| {
+        s.window
+            .read_with(&s.cx, |v, _| v.drum_grid().hits_drawn())
+            .unwrap()
+    };
+    let cells = drawn(&mut s);
+    assert_eq!(cells.len(), 4, "a cell for each hit: {cells:?}");
+    let label = "Kick, notes of a pattern, changed in the Step Editor";
+    assert!(s.has("text", label));
+    // The rows' own cells say what the track holds, as before.
+    let mark = "Kick, bar 1 beat 3, off";
+    assert!(s.has("button", mark), "a pattern's hit is not the track's");
+    s.update_model(|d| d.update_drum_settings(|x| x.view = DrumView::Timeline));
+    let hits = drawn(&mut s);
+    assert_eq!(hits.len(), 4);
+    assert!(
+        hits[0].0.width < cells[0].0.width,
+        "a hit is shorter than its cell"
+    );
+}
+
+/// The Drum Grid on Drums holding `beat`, and its hits' rects and mutes.
+fn grid_with(cx: &mut TestAppContext, beat: vizdaw_ffi::events::EventRow, view: DrumView) -> Setup {
+    let f = drum_fake();
+    f.set_events(3, 40, vec![beat]);
+    let mut s = setup(cx, f);
+    let target = EditorTarget::Lane { seq: 3, lane: 40 };
+    s.update_model(|d| {
+        d.update_drum_settings(|x| x.view = view);
+        d.open_detail(target, Some(DetailEditorKind::DrumGrid));
+    });
+    s
+}
+
+impl Setup {
+    fn pattern_hits(&mut self) -> Vec<(vizdaw_app::arrangement::Rect, bool)> {
+        self.window
+            .read_with(&self.cx, |v, _| v.drum_grid().hits_drawn())
+            .unwrap()
+    }
+}
+
+const NO_ROW_NOTE: &str = "A pattern on Drums plays notes that have no row here.";
+
+#[gpui::test]
+fn the_drum_grid_tells_muted_hits(cx: &mut TestAppContext) {
+    for view in [DrumView::Matrix, DrumView::Timeline] {
+        let mut beat = beat_row(5, 0, 1);
+        beat.pattern.as_mut().unwrap().rows[1].mute = true;
+        let mut s = grid_with(cx, beat.clone(), view);
+        let muted: Vec<bool> = s.pattern_hits().iter().map(|h| h.1).collect();
+        assert_eq!(muted, [false, false, true, true], "{view:?}");
+        let says = |row: &str, said: &str| {
+            format!("{row}, notes of a pattern{said}, changed in the Step Editor")
+        };
+        assert!(s.has("text", &says("Kick", "")));
+        assert!(s.has("text", &says("Snare", ", muted")));
+        beat.mute = true;
+        let mut s = grid_with(cx, beat, view);
+        assert!(s.pattern_hits().iter().all(|h| h.1));
+        assert!(s.has("text", &says("Kick", ", muted")));
+    }
+}
+
+/// A sounding hit in the cell of a muted one still shows.
+#[gpui::test]
+fn a_muted_hit_hides_no_sounding_one(cx: &mut TestAppContext) {
+    let mut beat = beat_row(5, 0, 1);
+    let rows = &mut beat.pattern.as_mut().unwrap().rows;
+    rows[1] = rows[0].clone();
+    rows[1].id = 2;
+    rows[0].mute = true;
+    let mut s = grid_with(cx, beat, DrumView::Matrix);
+    let hits = s.pattern_hits();
+    assert_eq!(hits.iter().filter(|h| h.1).count(), 2, "{hits:?}");
+    assert_eq!(hits.iter().filter(|h| !h.1).count(), 2, "{hits:?}");
+}
+
+/// A pattern's row with a destination of its own is no row of the track's:
+/// it is not drawn on one, and the line under the bar says so.
+#[gpui::test]
+fn notes_without_a_row_are_said(cx: &mut TestAppContext) {
+    let mut beat = beat_row(5, 0, 1);
+    let mut s = grid_with(cx, beat.clone(), DrumView::Matrix);
+    assert!(!s.has("text", NO_ROW_NOTE));
+    beat.pattern.as_mut().unwrap().rows[1].dest = Some(77);
+    let mut s = grid_with(cx, beat, DrumView::Matrix);
+    assert_eq!(s.pattern_hits().len(), 2, "the kick's");
+    assert!(s.has("text", NO_ROW_NOTE));
+}
+
+#[gpui::test]
+fn a_cell_that_starts_before_the_view_shows(cx: &mut TestAppContext) {
+    let mut s = grid_with(cx, beat_row(5, 0, 1), DrumView::Matrix);
+    let first = s.pattern_hits()[0].0;
+    let layout = s.in_pane("group", GRID).unwrap().bounds;
+    s.cx.simulate_event(ScrollEvent {
+        position: layout.center(),
+        delta: ScrollDelta::Pixels(point(px(-first.x - first.width * 0.8), px(0.))),
+        ..Default::default()
+    });
+    s.cx.run_until_parked();
+    let cut = s.pattern_hits()[0].0;
+    assert!(cut.x < 0. && cut.x + cut.width > 0., "{cut:?}");
 }

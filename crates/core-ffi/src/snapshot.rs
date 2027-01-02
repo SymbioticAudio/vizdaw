@@ -41,6 +41,9 @@ pub struct DocSnapshot {
     /// shortened or dropped; plan 6c), empty for every other snapshot.
     #[uniffi(default = [])]
     pub edit_notes: Vec<String>,
+    /// Some track of some sequence is hidden.
+    #[uniffi(default = false)]
+    pub hidden_tracks: bool,
 }
 
 /// A keyboard slot: one key plus a modifier bitmask (1 = shift,
@@ -84,7 +87,7 @@ pub struct LaneRow {
     /// Name of the lane's MIDI destination.
     pub destination: Option<String>,
     /// Events in the active take other than references, regions and
-    /// automation points.
+    /// automation points, and the hits of its patterns (one pass each).
     pub midi_event_count: u32,
     /// MIDI regions in the active take.
     #[uniffi(default)]
@@ -139,6 +142,12 @@ pub struct LaneRow {
     /// 8b Ruling 1).
     #[uniffi(default)]
     pub co_producer: bool,
+    /// Left out of the arrangement; it plays all the same.
+    #[uniffi(default)]
+    pub hidden: bool,
+    /// Its content is locked against changes.
+    #[uniffi(default)]
+    pub locked: bool,
 }
 
 /// One take of a lane, in order (plan 5c-2 takes Task 1).
@@ -149,7 +158,7 @@ pub struct TakeRow {
     /// Name.
     pub name: String,
     /// Events in the take other than references, regions and
-    /// automation points (as [`LaneRow::midi_event_count`] counts them).
+    /// automation points, with patterns' hits (as [`LaneRow::midi_event_count`] counts them).
     pub midi_event_count: u32,
     /// Audio regions in the take.
     pub region_count: u32,
@@ -167,6 +176,9 @@ struct TakeCounts {
 fn take_counts(take: &core_model::lane::Take) -> TakeCounts {
     let mut n = TakeCounts::default();
     for ev in take.events.values() {
+        if let (Some(p), EventBody::MidiRegion { length, .. }) = (ev.pattern(), &ev.body) {
+            n.midi += usize::try_from(p.hit_count(*length)).unwrap_or(0);
+        }
         match ev.body {
             EventBody::Reference { .. } => n.references += 1,
             EventBody::AudioRegion { .. } => n.audio_regions += 1,
@@ -306,6 +318,8 @@ pub fn lane_rows(doc: &Document, seq: u64) -> Result<Vec<LaneRow>, VizError> {
                 takes,
                 active_take_id: l.active_take.0,
                 co_producer: l.co_producer,
+                hidden: l.hidden,
+                locked: l.locked,
             })
         })
         .collect()
@@ -566,14 +580,51 @@ impl ParamRow {
     }
 }
 
-/// A plug-in's factory presets and the one its values match
-/// (plugin-suite Task 6; built-ins only, empty for any other).
+/// Whose a preset is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum PresetFrom {
+    /// Built into a built-in effect.
+    Factory,
+    /// The user saved it.
+    Yours,
+}
+
+/// The preset a slot shows.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CurrentPreset {
+    /// Whose it is.
+    pub from: PresetFrom,
+    /// Its name.
+    pub name: String,
+}
+
+/// One of the user's presets.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct OwnPresetRow {
+    /// Its name. Two may have one name.
+    pub name: String,
+    /// Which file it was when listed, as 64 hexadecimal digits: what
+    /// replacing, renaming and deleting need.
+    pub mark: String,
+}
+
+/// The presets for the plug-in in a slot, and the one it shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
 pub struct PluginPresetsRow {
-    /// Their names, in the plug-in's order.
-    pub names: Vec<String>,
-    /// The index of the one whose every value the slot holds now.
-    pub current: Option<u32>,
+    /// A built-in's factory presets, in its order; none for any other.
+    pub factory: Vec<String>,
+    /// The user's, by name, as last listed.
+    pub yours: Vec<OwnPresetRow>,
+    /// How many files could not be read.
+    pub unreadable: u32,
+    /// There are more files than are listed.
+    pub more: bool,
+    /// The one the slot shows; none after a change.
+    pub current: Option<CurrentPreset>,
+    /// Why no preset can be used now: the plug-in is not running.
+    pub off_reason: Option<String>,
+    /// False: this slot has no presets at all (the looper, no plug-in).
+    pub offered: bool,
 }
 
 /// A parameter's taper (spec §10).

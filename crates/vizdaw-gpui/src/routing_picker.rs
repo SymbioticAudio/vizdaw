@@ -192,6 +192,7 @@ impl DocumentWindow {
         headers.input_picker = None;
         headers.add_menu_open = false;
         headers.menu = None;
+        headers.hidden_open = false;
         cx.notify();
     }
 

@@ -10,6 +10,7 @@ use crate::ids::{
     StateBlobId, StripId, TakeId,
 };
 use crate::lane::{Lane, Take};
+use crate::midi_region::{NOT_A_HOME, check_home};
 use crate::mixer::{BUILTIN_SYNTH_REF, Mixer, PluginRef, PluginSlot, derive_mixer};
 use crate::modify::ModifyTemplate;
 use crate::sequence::Sequence;
@@ -413,6 +414,8 @@ pub enum MediaOrigin {
         /// The item the edit started from.
         from: MediaId,
     },
+    /// Recorded by a looper, as a layer of a loop.
+    Looped,
 }
 
 impl Default for MediaOrigin {
@@ -869,6 +872,9 @@ impl Document {
     }
 
     /// Inserts an event into a take (the active take when `take` is None).
+    /// Refuses an event owned by a pattern, whichever comes first. A
+    /// pattern keeps its rows' IDs, which may come from another song or an
+    /// undone step, so the counter moves past them.
     pub(crate) fn insert_event(
         &mut self,
         seq: SeqId,
@@ -882,6 +888,15 @@ impl Document {
                 ev.id
             )));
         }
+        check_home(self, &ev)?;
+        let last_row = ev.pattern().and_then(|p| p.rows.iter().map(|r| r.id).max());
+        let step_row = match last_row {
+            Some(id) => {
+                let next = id.0.checked_add(1);
+                next.ok_or_else(|| ModelError::range("step_row.id", id))?
+            }
+            None => 0,
+        };
         let l = self.lane_mut(seq, lane)?;
         let take_id = take.unwrap_or(l.active_take);
         let t = l
@@ -889,6 +904,9 @@ impl Document {
             .iter_mut()
             .find(|t| t.id == take_id)
             .ok_or(ModelError::UnknownId(AnyId::Take(take_id)))?;
+        if ev.pattern().is_some() && t.events.values().any(|e| e.region == Some(ev.id)) {
+            return Err(ModelError::invalid(NOT_A_HOME));
+        }
         let loc = EventLoc {
             seq,
             lane,
@@ -902,6 +920,7 @@ impl Document {
         if region {
             self.regions.insert((seq, lane, take_id, id));
         }
+        self.counters.step_row = self.counters.step_row.max(step_row);
         Ok(loc)
     }
 
@@ -951,6 +970,13 @@ impl Document {
         if let Some(loc) = self.index.remove(&id) {
             self.regions.remove(&(loc.seq, loc.lane, loc.take, id));
         }
+    }
+
+    /// Whether any take of the song holds a pattern. Looks only at the MIDI
+    /// regions, not at every note.
+    pub fn has_pattern(&self) -> bool {
+        let mut regions = self.regions.iter().map(|k| k.3);
+        regions.any(|id| self.event(id).is_ok_and(|(e, _)| e.pattern().is_some()))
     }
 
     /// The MIDI regions on a take, in ID order.

@@ -22,6 +22,7 @@
 
 pub mod curves;
 pub mod dsp;
+pub mod looper;
 mod params;
 #[cfg(feature = "testing")]
 #[allow(

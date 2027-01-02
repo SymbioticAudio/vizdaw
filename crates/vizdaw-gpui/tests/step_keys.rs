@@ -678,3 +678,485 @@ fn step_entry_hears_the_played_keyboard(cx: &mut TestAppContext) {
     assert!(fb.step_inputs().is_empty());
     assert!(!core.note_input_listening(), "stopped");
 }
+
+// The Step Editor's own keys (step sequencer plan Task 12), over the real
+// core: they act while it has the keyboard, and nowhere else.
+
+mod in_the_step_editor {
+    use super::*;
+    use gpui::{px, size};
+    use vizdaw_app::editor::{DetailSlot, PaneSide, PaneView, TornId};
+    use vizdaw_app::step_editor::{StepEditorView, frame};
+    use vizdaw_app::{DocSession, DocumentModel};
+    use vizdaw_ffi::Session;
+    use vizdaw_ffi::co_producer_fixture::{int, text};
+    use vizdaw_ffi::tracks::TrackKindRow;
+    use vizdaw_gpui::{RunCommand, WindowKind};
+
+    const PANE: DetailSlot = DetailSlot::Pane;
+
+    struct Beat {
+        s: Arc<Session>,
+        region: u64,
+        track: u64,
+        app: Entity<AppState>,
+        window: WindowHandle<DocumentWindow>,
+        cx: VisualTestContext,
+    }
+
+    /// A pattern of two bars, open in the bottom pane with the keyboard.
+    fn beat(cx: &mut TestAppContext) -> Beat {
+        vizdaw_ffi::host::force_offline();
+        let s = Session::new_demo().unwrap();
+        let seq = s.snapshot().unwrap().sequences[0].id;
+        let ids = || -> Vec<u64> { s.lanes(seq).unwrap().iter().map(|l| l.id).collect() };
+        let before = ids();
+        s.new_track(seq, TrackKindRow::Instrument, None).unwrap();
+        let track = ids().into_iter().find(|l| !before.contains(l)).unwrap();
+        let args = vec![
+            int("track", track),
+            int("tick", 0),
+            int("length", (2 * BAR) as u64),
+            text("name", "Beat"),
+        ];
+        s.run_translated("pattern.create".into(), args).unwrap();
+        let region = s.regions(seq, Some(track)).unwrap()[0].event;
+        let song: Arc<dyn DocSession> = s.clone();
+        let store = DocumentStore::new(
+            Box::new(|| Ok(Arc::new(FakeSession::new(vec![])))),
+            Box::new(move || Ok(song.clone())),
+            Box::new(|_| Ok(Arc::new(demo_fake()))),
+        );
+        let (app, window) = cx.update(|cx| {
+            let app = vizdaw_gpui::install(store, cx);
+            (app, vizdaw_gpui::new_demo(cx).expect("a demo window"))
+        });
+        let vcx = VisualTestContext::from_window(window.into(), cx);
+        vcx.simulate_resize(size(px(1100.), px(1000.)));
+        vcx.run_until_parked();
+        let mut b = Beat {
+            s,
+            region,
+            track,
+            app,
+            window,
+            cx: vcx,
+        };
+        let target = EditorTarget::Region {
+            seq,
+            lane: track,
+            region,
+        };
+        b.update_model(|d| {
+            d.select(Some(seq));
+            d.select_track(track, false);
+            d.open_detail(target, None);
+            d.update_layout(|l| {
+                let p = l.views.current_mut().pane_mut(PaneSide::Bottom);
+                p.shown = true;
+                p.view = PaneView::Editor;
+                p.size = 700.;
+            });
+        });
+        assert_eq!(b.model(|d| d.detail_kind_name()), "step_editor");
+        b
+    }
+
+    impl Beat {
+        fn model<R>(&self, f: impl FnOnce(&DocumentModel) -> R) -> R {
+            let doc = self.window.read_with(&self.cx, |v, _| v.doc()).unwrap();
+            self.app
+                .read_with(&self.cx, |a, _| f(a.store.document(doc).unwrap()))
+        }
+        fn update_model(&mut self, f: impl FnOnce(&mut DocumentModel)) {
+            let doc = self.window.read_with(&self.cx, |v, _| v.doc()).unwrap();
+            self.app.update(&mut self.cx, |a, cx| {
+                a.store.with_document(doc, |d, _| f(d));
+                cx.notify();
+            });
+            self.cx.run_until_parked();
+        }
+        fn view(&self) -> StepEditorView {
+            self.model(|d| frame(d, PANE).unwrap().view)
+        }
+        /// The selected row's place and step.
+        fn at(&self) -> (usize, u32) {
+            let v = self.view();
+            let rows = self.model(|d| frame(d, PANE).unwrap().rows);
+            (rows.iter().position(|r| r.id == v.row).unwrap(), v.step)
+        }
+        /// Kick's step 1: its velocity (of 127) and repeats.
+        fn first(&self) -> (u16, u8) {
+            let c = self.s.pattern(self.region).unwrap().unwrap().rows[0].steps[0];
+            (c.velocity >> 9, c.repeats)
+        }
+        fn json(&self) -> String {
+            self.s.debug_document_json()
+        }
+        fn keys(&mut self, keys: &str) {
+            for k in keys.split_whitespace() {
+                self.cx.simulate_keystrokes(k);
+                self.up(k);
+            }
+            self.cx.run_until_parked();
+        }
+        fn up(&mut self, k: &str) {
+            let keystroke = Keystroke::parse(leak(k)).unwrap();
+            self.cx.simulate_event(KeyUpEvent { keystroke });
+        }
+        fn held(&mut self, k: &str) {
+            let keystroke = Keystroke::parse(leak(k)).unwrap();
+            self.cx.simulate_event(KeyDownEvent {
+                keystroke,
+                is_held: true,
+                prefer_character_input: false,
+            });
+            self.cx.run_until_parked();
+        }
+        fn run(&mut self, id: &'static str) {
+            self.cx.dispatch_action(RunCommand::new(id));
+            self.cx.run_until_parked();
+        }
+        /// The arrangement has the keyboard.
+        fn arrange(&mut self) {
+            self.window
+                .update(&mut self.cx, |v, w, cx| {
+                    let f = gpui::Focusable::focus_handle(v, cx);
+                    w.focus(&f, cx);
+                })
+                .unwrap();
+            self.cx.run_until_parked();
+        }
+        fn sheet(&self) -> Option<String> {
+            self.window
+                .read_with(&self.cx, |v, _| v.sheet_label())
+                .unwrap()
+        }
+        fn center(&self, role: &str, label: &str) -> Point<Pixels> {
+            self.window
+                .read_with(&self.cx, |v, _| {
+                    let r = v.registry().borrow();
+                    let mut all = r.elements().iter();
+                    let e = all.find(|e| e.role == role && e.label == label);
+                    e.map(|e| e.bounds.center())
+                })
+                .unwrap()
+                .unwrap_or_else(|| panic!("no {role} {label:?}"))
+        }
+        fn playing(&self) -> bool {
+            self.s.transport().unwrap().playing
+        }
+        fn lane(&self) -> Option<u64> {
+            self.model(|d| d.selected_lane())
+        }
+    }
+
+    #[gpui::test]
+    fn arrows_move_and_return_turns_steps_on(cx: &mut TestAppContext) {
+        let mut b = beat(cx);
+        assert_eq!(b.at(), (0, 0));
+        b.keys("right right down");
+        assert_eq!(b.at(), (1, 2));
+        assert_eq!(b.lane(), Some(b.track), "no track was selected");
+        b.keys("up left left");
+        assert_eq!(b.at(), (0, 0));
+        b.keys("enter");
+        assert_eq!(b.first(), (100, 1));
+        b.keys("shift-up shift-up shift-down shift-right shift-right shift-left");
+        assert_eq!(b.first(), (105, 2));
+        b.keys("enter");
+        assert_eq!(b.first().0, 0);
+    }
+
+    #[gpui::test]
+    fn elsewhere_they_are_the_global_keys(cx: &mut TestAppContext) {
+        let mut b = beat(cx);
+        let (before, view) = (b.json(), b.view());
+        b.arrange();
+        b.keys("up");
+        assert_ne!(b.lane(), Some(b.track), "the track above");
+        b.keys("down");
+        assert_eq!(b.lane(), Some(b.track));
+        b.update_model(|d| d.move_to(BAR).unwrap());
+        b.keys("enter");
+        assert_eq!(b.s.transport().unwrap().tick, 0, "Return to Start");
+        assert_eq!((b.json(), b.view()), (before, view));
+    }
+
+    #[gpui::test]
+    fn space_still_plays(cx: &mut TestAppContext) {
+        let mut b = beat(cx);
+        b.keys("space");
+        assert!(b.playing());
+        b.keys("space");
+        assert!(!b.playing());
+    }
+
+    #[gpui::test]
+    fn a_held_arrow_goes_on_and_a_held_return_does_not(cx: &mut TestAppContext) {
+        let mut b = beat(cx);
+        b.held("right");
+        b.held("right");
+        b.held("right");
+        b.up("right");
+        assert_eq!(b.at(), (0, 3));
+        b.keys("left left left");
+        // An even number: one that ran each time would leave it off.
+        b.held("enter");
+        b.held("enter");
+        assert_eq!(b.first().0, 100, "once");
+        b.up("enter");
+        b.held("shift-up");
+        b.held("shift-up");
+        b.up("shift-up");
+        assert_eq!(b.first().0, 110);
+        b.keys("enter");
+        assert_eq!(b.first().0, 0, "the next press counts");
+    }
+
+    /// A menu, a dialog and a text field have the arrows and Return.
+    #[gpui::test]
+    fn a_menu_a_dialog_and_a_field_keep_their_keys(cx: &mut TestAppContext) {
+        let mut b = beat(cx);
+        let (before, view) = (b.json(), b.view());
+        let at = b.center("row", "Kick");
+        b.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        b.cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        b.cx.run_until_parked();
+        b.center("menuitem", "Remove Row");
+        b.keys("right down enter");
+        assert_eq!((b.json(), b.view()), (before.clone(), view), "a menu");
+        b.keys("escape right");
+        assert_eq!(b.at(), (0, 1), "closed, the editor has them again");
+        b.keys("left");
+        b.run("pattern.rename_row");
+        assert_eq!(b.sheet().as_deref(), Some("Rename Row"));
+        b.keys("right down shift-up");
+        assert_eq!((b.json(), b.view()), (before.clone(), view), "a dialog");
+        b.keys("escape");
+        // The transport bar's field.
+        let field = b.center("textfield", "Position");
+        b.cx.simulate_mouse_down(field, MouseButton::Left, Modifiers::none());
+        b.cx.simulate_mouse_up(field, MouseButton::Left, Modifiers::none());
+        b.cx.run_until_parked();
+        assert!(!b.model(|d| d.transport_keys_enabled()));
+        b.keys("right down enter");
+        assert_eq!((b.json(), b.view()), (before, view), "a field");
+    }
+
+    fn torn(b: &mut Beat) -> (TornId, VisualTestContext) {
+        b.run("editors.step_editor_window");
+        let (id, window) = b.app.read_with(&b.cx, |a, _| {
+            let all = a.windows().iter();
+            all.filter_map(|w| match w.kind {
+                WindowKind::Editor(id) => Some((id, w.document_window()?)),
+                _ => None,
+            })
+            .next()
+            .expect("an editor window")
+        });
+        let cx = VisualTestContext::from_window(window.into(), &b.cx);
+        cx.simulate_resize(size(px(1100.), px(760.)));
+        cx.run_until_parked();
+        (id, cx)
+    }
+
+    #[gpui::test]
+    fn an_editor_window_has_its_own_keys(cx: &mut TestAppContext) {
+        let mut b = beat(cx);
+        let (id, mut other) = torn(&mut b);
+        let pane = b.view();
+        other.simulate_keystrokes("right right");
+        other.run_until_parked();
+        let step = b.model(|d| frame(d, DetailSlot::Window(id)).unwrap().view.step);
+        assert_eq!(step, 2);
+        assert_eq!(b.view(), pane, "the pane's stays");
+    }
+
+    /// The Return that closes a dialog, still held, turns no step on.
+    #[gpui::test]
+    fn a_return_held_from_a_dialog_turns_nothing_on(cx: &mut TestAppContext) {
+        let mut b = beat(cx);
+        let (_, mut other) = torn(&mut b);
+        other.dispatch_action(RunCommand::new("pattern.rename_row"));
+        other.run_until_parked();
+        let before = b.json();
+        let enter = |cx: &mut VisualTestContext, is_held| {
+            cx.simulate_event(KeyDownEvent {
+                keystroke: Keystroke::parse("enter").unwrap(),
+                is_held,
+                prefer_character_input: false,
+            });
+            cx.run_until_parked();
+        };
+        enter(&mut other, false);
+        enter(&mut other, true);
+        enter(&mut other, true);
+        assert_eq!(b.json(), before);
+        other.simulate_event(KeyUpEvent {
+            keystroke: Keystroke::parse("enter").unwrap(),
+        });
+        enter(&mut other, false);
+        assert_eq!(b.first().0, 100, "a press of its own counts");
+    }
+
+    /// Step entry's keys come first.
+    #[gpui::test]
+    fn step_entry_wins_in_the_step_editor(cx: &mut TestAppContext) {
+        let mut b = beat(cx);
+        b.update_model(|d| d.move_to(0).unwrap());
+        b.run("step.entry");
+        assert!(b.model(|d| d.step_entry_on()));
+        b.keys("0");
+        assert_eq!(b.s.transport().unwrap().tick, BAR / 16, "a rest, one step");
+        b.keys("right enter");
+        assert_eq!(b.at(), (0, 1), "the arrows are still the editor's");
+        b.keys("backspace");
+        assert_eq!(b.s.transport().unwrap().tick, 0);
+    }
+
+    impl Beat {
+        fn press(&mut self, at: Point<Pixels>, button: MouseButton) {
+            self.cx.simulate_mouse_move(at, None, Modifiers::none());
+            self.cx.simulate_mouse_down(at, button, Modifiers::none());
+            self.cx.simulate_mouse_up(at, button, Modifiers::none());
+            self.cx.run_until_parked();
+        }
+        fn focused(&mut self) -> gpui::FocusHandle {
+            let f = self.window.update(&mut self.cx, |_, w, cx| w.focused(cx));
+            f.unwrap().expect("something has the keyboard")
+        }
+        fn show_pane(&mut self, side: PaneSide, view: PaneView) {
+            self.update_model(|d| {
+                d.update_layout(|l| {
+                    let p = l.views.current_mut().pane_mut(side);
+                    p.shown = true;
+                    p.view = view;
+                });
+            });
+        }
+        fn items(&self) -> usize {
+            self.window
+                .read_with(&self.cx, |v, _| {
+                    let r = v.registry().borrow();
+                    r.elements().iter().filter(|e| e.role == "menuitem").count()
+                })
+                .unwrap()
+        }
+        /// The menu `open` opens keeps the keys from the pattern, also when
+        /// the Step Editor has the keyboard under it, and gives them back
+        /// when Escape closes it.
+        fn menu_keeps_the_keys(&mut self, name: &str, open: impl FnOnce(&mut Beat)) {
+            let kick = self.center("row", "Kick");
+            self.press(kick, MouseButton::Left);
+            let editor = self.focused();
+            let none = self.items();
+            open(self);
+            self.window
+                .update(&mut self.cx, |_, w, cx| w.focus(&editor, cx))
+                .unwrap();
+            self.cx.run_until_parked();
+            let shown = self.items();
+            assert!(shown > none, "{name} is open");
+            let (json, view) = (self.json(), self.view());
+            self.keys("right shift-up enter");
+            assert_eq!((self.json(), self.view()), (json, view), "{name}");
+            self.keys("escape escape");
+            assert_eq!(self.items(), none, "{name} is closed");
+            self.keys("right");
+            assert_eq!(self.view().step, 1, "{name}: the keys are back");
+        }
+    }
+
+    #[gpui::test]
+    fn the_track_headers_menu_keeps_the_keys(cx: &mut TestAppContext) {
+        let mut b = beat(cx);
+        let seq = b.model(|d| d.selected_seq()).unwrap();
+        let lanes = b.s.lanes(seq).unwrap();
+        let track = &lanes.iter().find(|l| l.id == b.track).unwrap().name;
+        let label = format!("Instrument track, {track}");
+        b.menu_keeps_the_keys("the track header's menu", |b| {
+            let at = b
+                .window
+                .read_with(&b.cx, |v, _| {
+                    let r = v.registry().borrow();
+                    let mut all = r.elements().iter();
+                    let e = all.find(|e| e.label.starts_with(&label));
+                    e.expect("the header").bounds.center()
+                })
+                .unwrap();
+            b.press(at, MouseButton::Right);
+        });
+    }
+
+    #[gpui::test]
+    fn the_sequence_lists_menu_keeps_the_keys(cx: &mut TestAppContext) {
+        let mut b = beat(cx);
+        b.show_pane(PaneSide::Left, PaneView::Sequences);
+        let song = b.s.snapshot().unwrap().sequences[0].name.clone();
+        b.menu_keeps_the_keys("the sequence list's menu", |b| {
+            let at = b.center("row", &song);
+            b.press(at, MouseButton::Right);
+        });
+    }
+
+    #[gpui::test]
+    fn the_media_pools_menu_keeps_the_keys(cx: &mut TestAppContext) {
+        let mut b = beat(cx);
+        b.show_pane(PaneSide::Right, PaneView::MediaPool);
+        b.menu_keeps_the_keys("the media pool's menu", |b| {
+            let at = b.center("button", "Actions");
+            b.press(at, MouseButton::Left);
+        });
+    }
+
+    #[gpui::test]
+    fn the_panes_menu_keeps_the_keys(cx: &mut TestAppContext) {
+        let mut b = beat(cx);
+        b.menu_keeps_the_keys("the pane's menu", |b| {
+            let at = b.center("button", "Bottom Pane");
+            b.press(at, MouseButton::Left);
+        });
+    }
+
+    #[gpui::test]
+    fn the_menu_bar_keeps_the_keys(cx: &mut TestAppContext) {
+        let mut b = beat(cx);
+        b.window
+            .update(&mut b.cx, |v, _, cx| v.set_menu_bar_shown(true, cx))
+            .unwrap();
+        b.cx.run_until_parked();
+        b.menu_keeps_the_keys("the menu bar", |b| {
+            let at = b.center("menu", "Track");
+            b.press(at, MouseButton::Left);
+        });
+    }
+
+    /// A menu whose pane is hidden is gone, and nothing keeps the keys
+    /// from the pattern for it.
+    #[gpui::test]
+    fn a_menu_goes_with_its_pane(cx: &mut TestAppContext) {
+        let mut b = beat(cx);
+        b.show_pane(PaneSide::Right, PaneView::MediaPool);
+        let none = b.items();
+        let at = b.center("button", "Actions");
+        b.press(at, MouseButton::Left);
+        assert!(b.items() > none, "the media pool's menu is open");
+        b.update_model(|d| {
+            d.update_layout(|l| l.views.current_mut().pane_mut(PaneSide::Right).shown = false);
+        });
+        let kick = b.center("row", "Kick");
+        b.press(kick, MouseButton::Left);
+        b.update_model(|d| d.move_to(BAR).unwrap());
+        b.keys("right enter");
+        assert_eq!(b.at(), (0, 1), "the arrow is the editor's");
+        assert_eq!(
+            b.s.transport().unwrap().tick,
+            BAR,
+            "Return turned the step on and left the playhead"
+        );
+        // Shown again, the pane has no menu.
+        b.show_pane(PaneSide::Right, PaneView::MediaPool);
+        assert_eq!(b.items(), none);
+    }
+}

@@ -94,6 +94,18 @@ fn run(
     refine: bool,
     change: LineChange,
 ) -> core_model::Result<()> {
+    run_hiding(h, lanes, selected, refine, change, &[])
+}
+
+/// [`run`], with the tracks `hidden` out of the view.
+fn run_hiding(
+    h: &mut History,
+    lanes: &[LaneId],
+    selected: &[u64],
+    refine: bool,
+    change: LineChange,
+    hidden: &[LaneId],
+) -> core_model::Result<()> {
     h.set_selection(Selection {
         time_range: None,
         lanes: lanes.iter().map(|l| (S, *l)).collect(),
@@ -114,7 +126,10 @@ fn run(
             modify: Some(Modify::Line(change)),
             to_copy: false,
         },
-        &ViewFilter::default(),
+        &ViewFilter {
+            hidden_lanes: hidden.iter().copied().collect(),
+            ..ViewFilter::default()
+        },
     )
     .map(|_| ())
 }
@@ -712,4 +727,33 @@ fn thickened_program_changes_carry_the_bank() {
             (4 * Q, 100, Some((3, 4))),
         ]
     );
+}
+
+/// A line draws on no track the view hides; one that changes events
+/// leaves theirs alone too, and a tempo line needs none in sight.
+#[test]
+fn a_line_leaves_hidden_lanes_alone() {
+    let (d, l1) = doc();
+    let mut h = History::new(d);
+    let events = |h: &History, lane| {
+        let lane = h.doc().lane(S, lane).unwrap();
+        lane.takes.iter().map(|t| t.events.len()).sum::<usize>()
+    };
+    let before = events(&h, L0);
+    let draw = |target, start, end| LineChange {
+        target,
+        op: LineOp::Draw,
+        line: line(0, 4 * Q, start, end),
+    };
+    let series = LineTarget::Series(Series::Controller(11));
+    let cc = draw(series, 0, 1 << 30);
+    run_hiding(&mut h, &[L0, l1], &[], false, cc.clone(), &[L0]).unwrap();
+    assert_eq!(events(&h, L0), before);
+    assert!(events(&h, l1) > 0);
+    assert!(run_hiding(&mut h, &[L0], &[], false, cc, &[L0]).is_err());
+    assert_eq!(events(&h, L0), before);
+    let tempo = draw(LineTarget::Tempo, 90_000, 150_000);
+    let old = h.doc().sequence(S).unwrap().tempo.clone();
+    run_hiding(&mut h, &[L0], &[], false, tempo, &[L0]).unwrap();
+    assert_ne!(h.doc().sequence(S).unwrap().tempo, old);
 }

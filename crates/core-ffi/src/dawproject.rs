@@ -333,6 +333,7 @@ pub(crate) fn check(
     let dp::DpCheck { mut report, slots } =
         dp::check(doc, opts, plist(), &cancel).map_err(io_error)?;
     plugin_lines(doc, &slots, uncaptured, will_capture, &mut report);
+    crate::loops_out::not_in_file(doc, &mut report);
     Ok(report)
 }
 
@@ -650,6 +651,7 @@ fn body(job: &ExportJob, progress: &AtomicU32, cancel: &AtomicBool) -> Result<Re
         &BTreeSet::new(),
         &mut x.report,
     );
+    crate::loops_out::not_in_file(&job.doc, &mut x.report);
     stage(1);
     if cancelled() {
         return Err(Stop::Cancelled);

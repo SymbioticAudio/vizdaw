@@ -86,6 +86,22 @@ pub struct ControllerRow {
     pub channel: u8,
 }
 
+/// A pattern on a track, which plays hits and holds no notes (step
+/// sequencer plan Task 7).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PatternPlaceRow {
+    /// Its region, for `pattern.get`.
+    pub region: u64,
+    /// The region's name, safe to show.
+    pub name: String,
+    /// Its first tick.
+    pub tick: u64,
+    /// Its length in ticks.
+    pub length: u64,
+    /// The hits of one pass, muted ones included.
+    pub hits: u64,
+}
+
 /// A track's notes for Co-Producer (plan 8e Ruling 3).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CoProducerNotesRow {
@@ -101,6 +117,9 @@ pub struct CoProducerNotesRow {
     /// (gap slice Task 19). Notes, their per-note values and controllers
     /// together are at most [`MAX_READ`], the notes first.
     pub controllers: Vec<ControllerRow>,
+    /// The patterns on the take whose region, or a repeat of its loop,
+    /// reaches into the range, by start.
+    pub patterns: Vec<PatternPlaceRow>,
     /// More was in range than listed.
     pub truncated: bool,
 }
@@ -700,6 +719,25 @@ pub fn notes_of(
                 .collect()
         })
         .unwrap_or_default();
+    let held = l.active().into_iter().flat_map(|take| take.events.values());
+    let patterns = held
+        .filter_map(|e| {
+            let (Some(p), EventBody::MidiRegion { length, .. }) = (e.pattern(), &e.body) else {
+                return None;
+            };
+            let reaches = |(a, b)| {
+                let passes = crate::translate::pattern::passes(doc, e, *length);
+                passes.iter().any(|(from, to)| *from < b && *to > a)
+            };
+            range.is_none_or(reaches).then(|| PatternPlaceRow {
+                region: e.id.0,
+                name: core_model::diff::region_name(doc, e),
+                tick: u64::try_from(e.tick.0).unwrap_or(0),
+                length: u64::try_from(length.0).unwrap_or(0),
+                hits: p.hit_count(*length),
+            })
+        })
+        .collect();
     let mut notes: Vec<NoteRow> = Vec::new();
     let mut controllers: Vec<ControllerRow> = Vec::new();
     for e in events {
@@ -805,6 +843,7 @@ pub fn notes_of(
         name: shown_name(&l.name),
         notes,
         controllers,
+        patterns,
         truncated,
     })
 }

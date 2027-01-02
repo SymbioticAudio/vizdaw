@@ -16,7 +16,9 @@ use vizdaw_app::DocSession;
 use vizdaw_app::DocumentStore;
 use vizdaw_app::arrangement::{Rect, ZOOM_STEP};
 use vizdaw_app::editor::{DetailEditorKind, EditorTarget, LightMode, Tool};
-use vizdaw_app::testing::{FakeSession, ScriptedWave, demo_fake, editor_fake, lane_row};
+use vizdaw_app::testing::{
+    FakeSession, JobRequest, ScriptedWave, beat_row, demo_fake, editor_fake, lane_row,
+};
 use vizdaw_ffi::blocks::{BlockKind, BlockRow};
 use vizdaw_ffi::edit::{
     AudioEdit, CrossfadeLengthRow, EditCommand, EventEdit, LaneRef, ReferenceEdit, SequenceEdit,
@@ -84,6 +86,7 @@ fn events_block(start: i64, end: i64, ids: &[u64]) -> BlockRow {
         region: None,
         loops: 1,
         name: None,
+        pattern: false,
     }
 }
 
@@ -99,6 +102,7 @@ fn reference_block(start: i64, end: i64, name: &str) -> BlockRow {
         region: None,
         loops: 1,
         name: None,
+        pattern: false,
     }
 }
 
@@ -2155,6 +2159,7 @@ fn a_reference_blocks_menu_offers_swifts_items(cx: &mut TestAppContext) {
             MAKE_PRIVATE_COPY,
             FLATTEN,
             RE_POINT_TO,
+            "Bounce in Place",
             "Takes",
             "Delete"
         ]
@@ -2162,6 +2167,21 @@ fn a_reference_blocks_menu_offers_swifts_items(cx: &mut TestAppContext) {
     s.click("menuitem", RE_POINT_TO);
     let items = menu_items(&mut s);
     assert_eq!(&items[items.len() - 2..], ["Beat", "Song"], "not Groove");
+}
+
+#[gpui::test]
+fn a_reference_is_bounced_from_its_menu(cx: &mut TestAppContext) {
+    let mut s = setup(cx, editor_fake());
+    s.right_click(ON_GROOVE);
+    s.click("menuitem", "Bounce in Place");
+    let jobs = s.fake.jobs_started();
+    let asked: Vec<_> = jobs.iter().map(|j| &j.request).collect();
+    let want = vizdaw_ffi::InPlaceRequestRow {
+        seq: 3,
+        lanes: vec![],
+        regions: vec![7],
+    };
+    assert_eq!(asked, [&JobRequest::BounceInPlace(want)]);
 }
 
 #[gpui::test]
@@ -3960,4 +3980,212 @@ fn a_looped_region_draws_lighter_repeats_after_its_box(cx: &mut TestAppContext) 
         1,
         "{buttons:#?}"
     );
+}
+
+/// Track `lane` hides, by a change from elsewhere.
+fn hide(s: &mut Setup, lane: u64) {
+    let mut rows = s.fake.lanes_of(3);
+    rows.iter_mut().find(|l| l.id == lane).unwrap().hidden = true;
+    s.fake.set_lanes(3, rows);
+    s.model_mut(|d| {
+        let mut next = d.snapshot().clone();
+        next.version += 1;
+        d.apply(next);
+    });
+}
+
+/// The button goes down on a region and its track hides before it comes
+/// up or moves: the Eraser deletes nothing and no drag opens.
+#[gpui::test]
+fn a_press_on_a_track_that_hides_edits_nothing(cx: &mut TestAppContext) {
+    for (tool, drag) in [(Tool::Eraser, false), (Tool::Arrow, true)] {
+        let mut s = setup(cx, with_blocks());
+        s.model_mut(|d| d.set_tool(tool));
+        let at = s.pt(ON_CHORDS);
+        s.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        s.cx.run_until_parked();
+        hide(&mut s, 31);
+        s.fake.clear_calls();
+        if drag {
+            let to = s.pt((ON_CHORDS.0 + 80., ON_CHORDS.1));
+            s.cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+            s.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        } else {
+            s.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        }
+        s.cx.run_until_parked();
+        assert!(s.fake.edits().is_empty(), "{tool:?}: {:?}", s.fake.edits());
+        assert!(s.drag_calls().is_empty(), "{tool:?}: {:?}", s.drag_calls());
+        let said = s.model(|d| d.status().map(str::to_owned));
+        assert_eq!(said.as_deref(), Some("Not changed: its track is hidden."));
+    }
+}
+
+// MARK: Patterns
+
+/// The editor demo with a one-bar pattern, 5, at bar 2 of Groove (30),
+/// playing `loops` times.
+fn with_pattern(loops: u32) -> FakeSession {
+    let f = editor_fake();
+    let mut beat = beat_row(5, BAR, 1);
+    beat.ref_loops = loops;
+    f.set_events(3, 30, vec![beat]);
+    f.set_blocks(3, 30, vec![]);
+    f
+}
+
+impl Setup {
+    fn drawn(&mut self) -> Vec<vizdaw_gpui::arrangement::DrawnBlock> {
+        self.window
+            .read_with(&self.cx, |v, _| v.arrangement().keep_drawn_waves())
+            .unwrap();
+        self.redraw(1);
+        self.window
+            .read_with(&self.cx, |v, _| v.arrangement().drawn_blocks())
+            .unwrap()
+    }
+}
+
+#[gpui::test]
+fn the_box_draws_hits_and_a_pattern_mark(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_pattern(1));
+    let drawn = s.drawn();
+    let beat = drawn
+        .iter()
+        .find(|b| b.label.as_deref() == Some("Beat"))
+        .unwrap_or_else(|| panic!("no Beat box in {drawn:#?}"));
+    assert_eq!(beat.notes.len(), 4, "kick, snare, kick, snare");
+    // The mark is a shape: four steps in two rows, inside the box.
+    assert_eq!(beat.mark.len(), 4);
+    let tops: std::collections::BTreeSet<i32> = beat.mark.iter().map(|m| m.y as i32).collect();
+    assert_eq!(tops.len(), 2);
+    for m in &beat.mark {
+        assert_eq!(m.intersection(&beat.rect), Some(*m), "{m:?}");
+    }
+    for other in drawn.iter().filter(|b| b.label.as_deref() != Some("Beat")) {
+        assert!(other.mark.is_empty(), "{other:?}");
+    }
+    let buttons = labels(&s.children("group", "Arrangement"));
+    assert!(
+        buttons.contains(&(
+            "button".to_owned(),
+            "Pattern Beat on Groove, bar 2".to_owned()
+        )),
+        "{buttons:#?}"
+    );
+}
+
+/// D2: the rows start again on each pass, so every pass draws the first
+/// pass's hits.
+#[gpui::test]
+fn loops_draw_the_first_pass_again(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_pattern(3));
+    let drawn = s.drawn();
+    let first = drawn
+        .iter()
+        .find(|b| b.label.as_deref() == Some("Beat"))
+        .unwrap();
+    let ghosts: Vec<_> = drawn.iter().filter(|b| b.ghost).collect();
+    assert_eq!(ghosts.len(), 2);
+    for (k, g) in ghosts.iter().enumerate() {
+        let shift = first.rect.width * (k + 1) as f32;
+        assert!(g.mark.is_empty(), "the mark is the region's, once");
+        let in_view: Vec<f32> = first
+            .notes
+            .iter()
+            .map(|n| n.x + shift)
+            .take(g.notes.len())
+            .collect();
+        assert!(!g.notes.is_empty());
+        assert_eq!(g.notes.iter().map(|n| n.x).collect::<Vec<_>>(), in_view);
+    }
+}
+
+/// A long looped pattern far out on many tracks: what is drawn is bounded
+/// by the view, and the hits are read once.
+#[gpui::test]
+fn a_long_looped_pattern_far_out_draws_what_shows(cx: &mut TestAppContext) {
+    let f = editor_fake();
+    let lanes: Vec<_> = (0..40).map(|i| lane_row(30 + i, "T", false)).collect();
+    f.set_lanes(3, lanes);
+    for i in 0..40 {
+        // 5 000 bars of four hits, eight times over.
+        let mut beat = beat_row(500 + i, 0, 5_000);
+        beat.ref_loops = 8;
+        f.set_events(3, 30 + i, vec![beat]);
+        f.set_blocks(3, 30 + i, vec![]);
+    }
+    let mut s = setup(cx, f);
+    let reads = s.fake.pattern_reads();
+    for _ in 0..40 {
+        s.click("button", "Zoom Out");
+    }
+    let begun = std::time::Instant::now();
+    let drawn = s.drawn();
+    let took = begun.elapsed();
+    let width = f32::from(s.canvas().bounds.size.width);
+    let shapes: usize = drawn.iter().map(|b| b.notes.len()).sum();
+    let rows = drawn.iter().filter(|b| !b.ghost).count();
+    println!("{rows} rows, {shapes} shapes over {width} points in {took:?}");
+    assert!(rows > 1);
+    // Two pitches a row, at least two points between their shapes.
+    assert!(shapes as f32 <= rows as f32 * width, "{shapes}");
+    assert_eq!(s.fake.pattern_reads(), reads.max(rows));
+}
+
+/// Scrolled past the first pass, the repeats in view still draw its hits.
+#[gpui::test]
+fn scrolled_repeats_draw_their_hits(cx: &mut TestAppContext) {
+    let mut s = setup(cx, with_pattern(12));
+    // The pattern starts at 160 points, a pass is 160 long.
+    let at = s.at(300., 60.);
+    s.scroll(
+        at,
+        ScrollDelta::Pixels(point(px(-840.), px(0.))),
+        Modifiers::none(),
+    );
+    let width = f32::from(s.canvas().bounds.size.width);
+    let drawn = s.drawn();
+    let ghosts: Vec<_> = drawn.iter().filter(|b| b.ghost).collect();
+    let whole = |r: &Rect| r.x >= 0. && r.x + r.width <= width;
+    assert!(ghosts.iter().filter(|g| whole(&g.rect)).count() >= 3);
+    for g in &ghosts {
+        let xs: Vec<f32> = g.notes.iter().map(|n| (n.x - g.rect.x).round()).collect();
+        if whole(&g.rect) {
+            assert_eq!(xs, [0., 40., 80., 120.], "{g:?}");
+        }
+    }
+    assert!(
+        !drawn.iter().any(|b| b.label.as_deref() == Some("Beat")),
+        "the first pass is out of view"
+    );
+}
+
+/// A repeat that the next region cuts short ends its last hit there too.
+#[gpui::test]
+fn a_cut_repeat_cuts_its_last_hit(cx: &mut TestAppContext) {
+    let f = editor_fake();
+    // Over and over until region 6, which starts 500 ticks into the third
+    // hit of the second pass.
+    let beat = vizdaw_ffi::events::EventRow {
+        ref_loops: 0,
+        ..beat_row(5, BAR, 1)
+    };
+    let mut next = beat_row(6, 2 * BAR + BAR / 2 + 500, 1);
+    next.pattern = None;
+    f.set_events(3, 30, vec![beat, next]);
+    f.set_blocks(3, 30, vec![]);
+    let mut s = setup(cx, f);
+    let drawn = s.drawn();
+    let ghosts: Vec<_> = drawn.iter().filter(|b| b.ghost).collect();
+    assert_eq!(ghosts.len(), 1, "{drawn:#?}");
+    let (cut, notes) = (&ghosts[0].rect, &ghosts[0].notes);
+    assert_eq!(notes.len(), 3);
+    assert!(notes[2].width < notes[1].width);
+    for n in notes {
+        assert!(
+            n.x + n.width <= cut.x + cut.width + 0.01,
+            "{n:?} in {cut:?}"
+        );
+    }
 }

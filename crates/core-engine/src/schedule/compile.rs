@@ -3,6 +3,7 @@
 
 use super::automation::{AutoDest, Automation, MAX_AUTO_LANES};
 use super::mpe::{Collect, MpeItem, MpeNotes, encode};
+use super::play_only::PlayOnly;
 use super::targets::{BuiltinRoute, TargetIdx, TargetKind, kinds_for};
 use super::tempo::TempoTable;
 use super::{ChaseIndex, Entry, FxLane, MAX_TARGETS, Schedule, WireMsg};
@@ -39,6 +40,9 @@ pub struct CompileOptions {
     /// Automation is suspended (spec §7.5): Off strips play theirs too
     /// (plan 5e-1 Ruling 3).
     pub suspend_automation: bool,
+    /// Play only these parts on their channels (Bounce in Place); None:
+    /// everything.
+    pub only: Option<PlayOnly>,
 }
 
 impl CompileOptions {
@@ -50,6 +54,7 @@ impl CompileOptions {
             ports: Vec::new(),
             offline_media: BTreeSet::new(),
             suspend_automation: false,
+            only: None,
         }
     }
 }
@@ -176,7 +181,10 @@ pub fn compile(
     let mut order = 0u64;
     let mut resolving = Duration::ZERO;
 
-    let flat: Vec<_> = flatten(doc, seq, None, &ViewFilter::default())?.collect();
+    let mut flat: Vec<_> = flatten(doc, seq, None, &ViewFilter::default())?.collect();
+    if let Some(only) = &opts.only {
+        only.retain(doc, &mut flat);
+    }
     // Automation (Plan 4d Rulings 7-9): lanes for the renderer; velocity
     // scale is applied to the note-ons below (it ignores shapes).
     let mut raw: Vec<(AutoDest, u64, f64, SegmentShape)> = Vec::new();
@@ -279,12 +287,16 @@ pub fn compile(
                 mpe: mpe_of(dest),
                 silent: l.mute || (any_solo && !l.solo),
                 // A muted external strip plays none of the chain's notes,
-                // as for live input (plan 5g-1b).
+                // as for live input (plan 5g-1b); nor does a track that a
+                // bounce leaves out.
                 mute_notes: *mutes.entry(dest).or_insert_with(|| {
                     doc.instruments()
                         .get(&dest)
                         .is_some_and(|d| d.kind.is_external() && d.midi_mix.mute)
-                }),
+                }) || opts
+                    .only
+                    .as_ref()
+                    .is_some_and(|o| !o.keeps_effects(doc, l.id, dest)),
                 events: Vec::new(),
             },
         );
@@ -340,14 +352,9 @@ pub fn compile(
             .get(&dest)
             .and_then(|pts| scale_velocity(&r.body, pts, r.tick));
         if let Some(b) = r.path.first().and_then(|p| fx.get_mut(&p.lane)) {
-            let dry = r
-                .path
-                .last()
-                .and_then(|p| doc.event(p.event).ok())
-                .is_some_and(|(e, _)| e.dest.is_some() || e.group_channel.is_some());
             // A nested lane may play elsewhere: only this lane's own
             // destination goes through the chain.
-            let dry = dry || dest != b.dest;
+            let dry = r.own_route || dest != b.dest;
             if !dry && !matches!(r.body, EventBody::SysEx { .. }) {
                 let muted = *mutes.entry(dest).or_insert_with(|| {
                     doc.instruments()

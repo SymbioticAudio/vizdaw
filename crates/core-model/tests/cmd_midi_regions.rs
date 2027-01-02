@@ -427,7 +427,7 @@ fn refusal(d: &Document, c: Command) -> String {
 }
 
 #[test]
-fn trim_hides_without_deleting_and_untrim_brings_back() {
+fn trim_hides_without_deleting_and_growing_brings_nothing_back() {
     let (d, region, audible, hidden, _auto) = fixture();
     assert_eq!(trim(region, 0, 1).name(), "Trim Region");
     assert_eq!(played(&d), vec![(Q, 36, Q)]);
@@ -443,9 +443,15 @@ fn trim_hides_without_deleting_and_untrim_brings_back() {
     assert_eq!(ev(&d, audible).tick, Tick(Q), "events stay put");
     assert_eq!(ev(&d, hidden).tick, Tick(BAR + Q));
 
-    let d = run(&d, trim(region, 0, 2 * BAR)).doc;
+    // Growing makes the cut real (owner, 2026-12-30).
+    let a = run(&d, trim(region, 0, 2 * BAR));
+    let d = a.doc;
     assert_eq!(window(&ev(&d, region)), Some((Tick(0), Tick(2 * BAR))));
-    assert_eq!(played(&d), vec![(Q, 36, Q), (BAR + Q, 38, Q)]);
+    assert_eq!(played(&d), vec![]);
+    assert_eq!(
+        a.report.removed,
+        vec![AnyId::Event(audible), AnyId::Event(hidden)]
+    );
 }
 
 #[test]
@@ -469,6 +475,7 @@ fn riff() -> (Document, EventId, [EventId; 4]) {
             name: Some("Riff".into()),
             loop_count: LoopCount::Count(1),
             fill_cap: None,
+            pattern: None,
         },
     );
     spec.mute = true;
@@ -505,6 +512,7 @@ fn split_moves_later_events_right_and_shortens_crossing_notes() {
             name: Some("Riff".into()),
             loop_count: LoopCount::Count(1),
             fill_cap: None,
+            pattern: None,
         }
     );
     assert_eq!(
@@ -559,9 +567,9 @@ fn split_keeps_the_length_of_a_hidden_note_crossing_the_cut() {
         assert_eq!(ev(&d, hidden).tick, Tick(0));
         assert_eq!(duration_of(&d, hidden), Tick(2 * BAR + Q), "not shortened");
         assert_eq!(played(&d), vec![], "still hidden");
-        // Trimming the left piece open shows the note at its full length.
+        // Growing the left piece does not bring it back (owner, 2026-12-30).
         let d = run(&d, trim(region, 0, 3 * BAR)).doc;
-        assert_eq!(played(&d), vec![(0, 70, 2 * BAR + Q)]);
+        assert_eq!(played(&d), vec![]);
     }
 }
 
@@ -603,6 +611,7 @@ fn split_of_a_looped_region_is_refused_with_words() {
                 name: None,
                 loop_count: count,
                 fill_cap: None,
+                pattern: None,
             },
         );
         let (next, ids) = insert(&d, L0, vec![spec]);
@@ -1778,6 +1787,7 @@ fn named_region(tick: i64, length: i64, name: &str, cap: Option<i64>) -> EventSp
             name: Some(name.into()),
             loop_count: LoopCount::Count(1),
             fill_cap: cap.map(Tick),
+            pattern: None,
         },
     )
 }
@@ -1877,6 +1887,7 @@ fn join_spans_and_takes_all_events() {
             name: Some("A".into()),
             loop_count: LoopCount::Count(1),
             fill_cap: None,
+            pattern: None,
         },
         "the earliest start to the latest end, A's name, no fill cap"
     );
@@ -1898,33 +1909,27 @@ fn join_spans_and_takes_all_events() {
 }
 
 #[test]
-fn join_reports_hidden_notes_brought_back() {
+fn join_removes_hidden_notes_and_says_so() {
     let (d, a, b, [.., hidden]) = two_regions();
     // A hides a note past its end (inside the joined span) and B one
-    // before its start; B's note past the span stays hidden.
+    // before its start: they go. B's note past the span stays hidden.
     let (d, h1) = place_owned(&d, note(BAR + Q, 70), a);
     let (d, h2) = place_owned(&d, note(2 * BAR - Q, 71), b);
-    let before = played(&d);
-    let applied = run(&d, join(vec![a, b]));
+    let mut h = History::new(d.clone());
+    let report = h
+        .execute(&join(vec![a, b]), &ViewFilter::default())
+        .unwrap();
     assert_eq!(
-        applied.report.warnings,
-        vec!["Join brought back 2 hidden notes".to_owned()]
+        report.warnings,
+        ["2 notes hidden by the trim were removed."]
     );
-    let after = played(&applied.doc);
-    let mut want = before.clone();
-    want.extend([(BAR + Q, 70, Q), (2 * BAR - Q, 71, Q)]);
-    want.sort();
-    assert_eq!(after, want);
-    for id in [h1, h2, hidden] {
-        assert_eq!(ev(&applied.doc, id).region, Some(a));
+    for id in [h1, h2, b] {
+        assert!(report.removed.contains(&AnyId::Event(id)), "{id:?}");
     }
-    // One hidden note says it in the singular.
-    let (d1, a1, b1, _) = two_regions();
-    let (d1, _) = place_owned(&d1, note(BAR + Q, 70), a1);
-    assert_eq!(
-        run(&d1, join(vec![a1, b1])).report.warnings,
-        vec!["Join brought back 1 hidden note".to_owned()]
-    );
+    assert_eq!(played(h.doc()), played(&d));
+    assert_eq!(ev(h.doc(), hidden).region, Some(a));
+    h.undo().unwrap();
+    assert_eq!(h.doc(), &d);
 }
 
 #[test]

@@ -622,11 +622,11 @@ impl Catalog {
     }
 }
 
-/// The built-in effects as browser rows, in the registry's (name) order.
+/// The built-in effects as browser rows, in name order.
 pub fn builtin_rows() -> Vec<CatalogRow> {
-    core_dsp::registry()
-        .iter()
-        .filter_map(|d| crate::builtin::builtin_ref(d.id))
+    crate::builtin::units()
+        .into_iter()
+        .map(crate::builtin::reference)
         .map(|plugin| CatalogRow {
             source: Source {
                 format: PluginFormat::Builtin,

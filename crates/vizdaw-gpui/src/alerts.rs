@@ -119,6 +119,7 @@ pub fn present(cx: &mut App) {
     // The app's own questions (asked by a key or menu) show under the
     // channel too.
     present_asks(cx);
+    crate::sheets::preset_name::present(cx);
     if crate::control::channel_on(cx) {
         // Nothing shows; the Relink offer still forgets items back online.
         crate::sheets::relink::present(cx, |_, _| false);

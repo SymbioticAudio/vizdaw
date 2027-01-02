@@ -4,18 +4,23 @@
 //! its arguments, checks every target against the song (or the app's
 //! plug-ins and surfaces), and says in words what the apply will do,
 //! without running anything. Every row is the composer's work, so every
-//! branch asks.
+//! branch asks, but for To Track, which only adds.
 //!
 //! Undo and Redo keep their branch in [`crate::co_producer`]: they run on
 //! the preview's history clone.
 
+use crate::bounce::{bounce_settings, tail_frames};
+use crate::bounce_in_place::{Gone, InPlaceRequestRow};
 use crate::co_producer::ChangeItemRow;
 use crate::error::VizError;
+use crate::mixer_chores::PluginLookup;
+use crate::session::presets::commands as preset_files;
 use crate::translate::args::{
-    id_list, model, need_flag, need_id, need_int, need_text, opt_id, opt_text,
+    id_list, model, need_flag, need_id, need_int, need_text, opt_flag, opt_id, opt_text,
 };
 use core_control::co_producer::Planned;
-use core_control::registry::ArgValue;
+use core_control::registry::{self, ArgValue};
+use core_dsp::looper::LoopId;
 use core_model::diff::{region_name, shown_name};
 use core_model::document::Document;
 use core_model::event::EventBody;
@@ -43,13 +48,19 @@ fn row(thing: impl Into<String>, change: impl Into<String>) -> ChangeItemRow {
 /// What branch command `p` would do to `doc` (saved at `package`, if it
 /// is), described without running it. `shown` is the sequence the
 /// window's transport counts in: the punch range and locators are said
-/// in its meter, as the transport shows them after the apply. Every row is the composer's work.
+/// in its meter, as the transport shows them after the apply. To Track goes
+/// by `host`'s playhead (with none: the start of that sequence, its loop off),
+/// and a bounce by what `host` misses. Every row but To Track's, and what a
+/// bounce only remarks, is the composer's work. `presets` is what the plan's
+/// earlier steps do to the preset files.
 /// An id with no branch here, a bad argument or an unknown target is
 /// `VizError::Model` naming the parameter.
-pub fn branch_items(
+pub(crate) fn branch_items(
     doc: &Document,
     package: Option<&Path>,
     shown: Option<SeqId>,
+    host: &dyn PluginLookup,
+    presets: &mut preset_files::Planned,
     p: &Planned,
 ) -> Result<Vec<ChangeItemRow>, VizError> {
     let id = p.id.as_str();
@@ -144,8 +155,194 @@ pub fn branch_items(
             )]
         }
         "locator.clear" => vec![row(SONG, format!("locator {} cleared", locator(id, args)?))],
+        "looper.loop_1" | "looper.loop_2" | "looper.stop" | "looper.clear" | "looper.clear_all" => {
+            vec![looper_press(doc, id, args)?]
+        }
+        "looper.to_track" => to_track(doc, id, args, shown, host.playhead())?,
+        "track.bounce_in_place" | "region.bounce_in_place" => bounce_in_place(doc, id, args, host)?,
+        "mixer.rename_preset" | "mixer.delete_preset" => {
+            vec![row("", preset_files::preview(presets, doc, id, args)?)]
+        }
         _ => return Err(model(format!("Co-Producer cannot preview {id} yet."))),
     })
+}
+
+/// The IDs that `name` lists, as the registry reads them (0 is one).
+fn bounced_ids(id: &str, args: &[(String, ArgValue)], name: &str) -> Result<Vec<u64>, VizError> {
+    registry::id_text_list(
+        need_text(id, args, name)?,
+        core_control::co_producer::MAX_IDS,
+    )
+    .map_err(|m| model(format!("{id}: `{name}`: {m}")))
+}
+
+/// The tracks that Bounce in Place adds, one row for each source; then what is
+/// missing, and what else its check says. A refusal is an error, and so is
+/// what is missing without a yes to it.
+fn bounce_in_place(
+    doc: &Document,
+    id: &str,
+    args: &[(String, ArgValue)],
+    host: &dyn PluginLookup,
+) -> Result<Vec<ChangeItemRow>, VizError> {
+    let mut r = InPlaceRequestRow {
+        seq: need_id(id, args, "seq")?,
+        lanes: vec![],
+        regions: vec![],
+    };
+    if id == "region.bounce_in_place" {
+        r.regions = bounced_ids(id, args, "events")?;
+    } else if let Some(lane) = opt_id(id, args, "lane")? {
+        r.lanes = vec![lane];
+    } else {
+        r.lanes = bounced_ids(id, args, "lanes")?;
+    }
+    let there = host.missing(doc)?;
+    let gone = Gone {
+        slots: &there.slots,
+        media: &there.media,
+    };
+    let rate = doc.settings().format.sample_rate;
+    let tail_cap = tail_frames(bounce_settings().tail_cap_ms, rate);
+    let check = crate::bounce_in_place::check(doc, &r, &gone, tail_cap)?;
+    if let Some(why) = check.refusal {
+        return Err(model(why));
+    }
+    let yes = opt_flag(id, args, "without_missing")?.unwrap_or(false);
+    if let Some(question) = check.question.as_ref().filter(|_| !yes) {
+        return Err(model(format!(
+            "{question} Give `without_missing` to say yes."
+        )));
+    }
+    let mut rows = check.will;
+    rows.extend(check.question.map(|q| row("Bounce in Place", q)));
+    rows.extend(check.notes.into_iter().map(|note| ChangeItemRow {
+        thing: "Bounce in Place".into(),
+        change: note,
+        composers_work: false,
+    }));
+    Ok(rows)
+}
+
+/// Where the song is, for To Track.
+#[derive(Debug, Clone, Copy)]
+pub struct Playhead {
+    /// The sequence, and the place in it.
+    pub at: (SeqId, Tick),
+    /// Whether the song's loop is on.
+    pub looped: bool,
+}
+
+/// The tracks that To Track adds.
+fn to_track(
+    doc: &Document,
+    id: &str,
+    args: &[(String, ArgValue)],
+    shown: Option<SeqId>,
+    playhead: Option<Playhead>,
+) -> Result<Vec<ChangeItemRow>, VizError> {
+    let (slot, _) = crate::translate::looper::looper_of(doc, id, args)?;
+    let loop_ = match crate::translate::looper::loop_of(id, args)? {
+        0 => LoopId::One,
+        _ => LoopId::Two,
+    };
+    let split = opt_flag(id, args, "split")?.unwrap_or(false);
+    let first = || {
+        let seq = shown.or_else(|| doc.sequences().keys().min().copied());
+        seq.map(|seq| Playhead {
+            at: (seq, Tick::ZERO),
+            looped: false,
+        })
+    };
+    let from = playhead.or_else(first);
+    let from = from.ok_or_else(|| model("the song has no sequence"))?;
+    let plan =
+        crate::loop_to_track::plan(doc, slot, loop_, split, from.at, from.looped).map_err(model)?;
+    let seq = Some(plan.seq);
+    let begins = plan.copies.first().map_or(0, |c| c.tick.0);
+    let place = match doc.sequence(plan.seq)?.loop_range.filter(|_| plan.in_range) {
+        Some(range) => {
+            let n = plan.copies.len();
+            let copies = if n == 1 {
+                "one copy".to_string()
+            } else {
+                format!("{n} copies")
+            };
+            let end = position(doc, seq, range.end.0);
+            format!("{copies} from {} to {end}", position(doc, seq, begins))
+        }
+        None => format!("one copy at {}", position(doc, seq, begins)),
+    };
+    let mut ends = format!(
+        "; then {} of the looper stops and is kept",
+        crate::loop_to_track::loop_name(loop_)
+    );
+    if plan.effects_not_copied {
+        ends.push_str("; effects after the looper are not copied");
+    }
+    let lanes = &doc.sequence(plan.seq)?.lanes;
+    let index = core_model::command::looper::track_index(doc, plan.seq, slot)?;
+    let above = index.checked_sub(1).and_then(|i| lanes.get(i));
+    let mut above = above.map(|l| l.name.clone());
+    let mut rows = Vec::new();
+    for name in plan.names() {
+        let below = above.replace(name.clone());
+        let below = below.map(|b| format!(" below \"{}\"", shown_name(&b)));
+        rows.push(ChangeItemRow {
+            thing: format!("Track \"{}\"", shown_name(&name)),
+            change: format!("added{}, {place}{ends}", below.unwrap_or_default()),
+            // It only adds.
+            composers_work: false,
+        });
+    }
+    Ok(rows)
+}
+
+/// A press or a clear on a looper. What the press does depends on the loop
+/// when it comes, and that can change while the sheet is up: the row's words
+/// are true of every state the loop can be in (`core_dsp`'s looper rules).
+/// A loop that has no layer in the song may have one that was just made,
+/// whose file is still being written.
+fn looper_press(
+    doc: &Document,
+    id: &str,
+    args: &[(String, ArgValue)],
+) -> Result<ChangeItemRow, VizError> {
+    let (slot, set) = crate::translate::looper::looper_of(doc, id, args)?;
+    let mut slots = doc.mixer().slots();
+    let strip = slots.find(|(_, p)| p.id == slot).map(|(strip, _)| strip);
+    let strip = strip.and_then(|s| doc.mixer().strip(s).ok());
+    let [one, two] = &set.loops;
+    let turns = if set.take_turns {
+        ", and the other loop stops"
+    } else {
+        ""
+    };
+    let pressed = |name: &str, l: &core_model::looper::LoopRow| {
+        let own = if l.layers.is_empty() {
+            "it starts, ends or cancels a recording, or plays one just made"
+        } else {
+            "it plays, records a layer or keeps the one being recorded"
+        };
+        format!(
+            "insert Looper {name} pressed: {own}; a recording on the other loop ends and is \
+             kept{turns}"
+        )
+    };
+    let what = match id {
+        "looper.loop_1" => pressed("Loop 1", one),
+        "looper.loop_2" => pressed("Loop 2", two),
+        "looper.stop" => "insert Looper stops both loops; a first recording under way is kept, \
+                          a layer being added is dropped"
+            .to_string(),
+        "looper.clear" => {
+            let n = crate::translate::looper::loop_of(id, args)? + 1;
+            format!("insert Looper Loop {n} cleared")
+        }
+        _ => "insert Looper both loops cleared".to_string(),
+    };
+    let name = strip.map(|s| shown_name(&s.name)).unwrap_or_default();
+    Ok(row(format!("Strip {name}"), what))
 }
 
 /// `Media "<name>"` for media item `media` of `doc`.

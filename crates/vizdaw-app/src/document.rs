@@ -3,6 +3,8 @@
 
 mod block_drag;
 mod editing;
+pub(crate) use editing::plain_refusal;
+pub use editing::{PATTERNS_UNCHANGED, sentences};
 mod recovery;
 
 pub use recovery::{
@@ -24,6 +26,7 @@ use vizdaw_ffi::snapshot::{DocSnapshot, LaneRow, TransportState};
 
 use crate::alerts::{AlertItem, error_message};
 use crate::editor::{EditorModel, GESTURE_OPEN};
+use crate::pattern_hits::{PatternOffer, PatternsRead};
 use crate::session::DocSession;
 
 /// How many idle problem lines a document keeps (Swift
@@ -199,10 +202,17 @@ pub struct DocumentModel {
     pub(crate) waves: crate::region_waves::DocWaves,
     /// Step entry: its state and target (off: none).
     pub(crate) step: crate::step_entry::StepEntryModel,
+    /// The hidden tracks the selection was made beside (`hidden_tracks.rs`).
+    pub(crate) hidden_seen: std::collections::BTreeSet<(u64, u64)>,
+    /// Moves each time the selection held changes.
+    pub(crate) selection_serial: u64,
+    /// The selection without the hidden tracks, as last worked out.
+    pub(crate) acted: crate::hidden_tracks::ActedSelection,
     /// The Relink sheet's offer.
     pub(crate) relink: crate::relink::RelinkOffer,
     /// The Bounce sheet's state (slice 7b Task 6).
     pub(crate) bounce: crate::bounce::Bounce,
+    pub(crate) in_place: crate::bounce_in_place::InPlace,
     /// The Export for Another DAW sheet's state (slice 7c Task 4).
     pub(crate) for_daw: crate::for_daw::ForDaw,
     /// The Export DAWproject sheet's state (slice 7c Task 4).
@@ -232,6 +242,10 @@ pub struct DocumentModel {
     /// Whether the saved project has Co-Producer copies, and when that
     /// was read.
     pub(crate) copies_read: Mutex<Option<(std::time::Instant, bool)>>,
+    /// The active looper, and a loop's level that is dragged.
+    pub(crate) loopers: crate::looper::Loopers,
+    /// The taps of a run that goes on.
+    pub(crate) taps: Option<crate::tap_tempo::Taps>,
     /// The jog detents waiting to be located by (slice 9d).
     pub(crate) surface_relay: crate::surface_relay::SurfaceRelay,
     /// What the surfaces asked for, for the window to apply in order.
@@ -246,6 +260,8 @@ pub struct DocumentModel {
     /// A surface's button is running (ruling T9-1): the keys a text field
     /// holds back act regardless.
     pub(crate) surface_acting: bool,
+    /// The pattern the refusal in the status line offers to convert.
+    pub(crate) pattern_offer: Option<PatternOffer>,
     /// MIDI learn: the banner, the maps and their sheet (slice 9d).
     pub learn: crate::learn::LearnModel,
     /// The Select and Modify panel (slice 10b).
@@ -265,6 +281,8 @@ pub struct DocumentModel {
     /// The grid last pressed in, which the Drum menu acts on
     /// (`M/DocumentModel.swift:396`).
     pub(crate) active_drum_grid: Option<crate::editor::DetailSlot>,
+    /// What each Step Editor has selected, and its drag.
+    pub(crate) step_editors: crate::step_editor::StepEditors,
     /// The extend every grid's strokes call (`None`: the core's; a test
     /// seam).
     pub(crate) drum_extend: Option<crate::drum_grid::DrumExtend>,
@@ -319,6 +337,10 @@ struct Reads {
     /// Whether a sequence holds loose events, and the snapshot version
     /// it was read at.
     loose: HashMap<u64, (u64, bool)>,
+    /// Whether the song holds a pattern, likewise.
+    pattern: Option<(u64, bool)>,
+    /// Each track's patterns and their hits.
+    patterns: HashMap<(u64, u64), PatternsRead>,
     /// The tracks whose events read failed (not Busy), by the snapshot
     /// version: their empty rows say nothing about what they hold.
     event_failures: HashMap<(u64, u64), u64>,
@@ -338,7 +360,7 @@ pub(crate) enum RegionWindow {
 }
 
 /// Rows and the snapshot version they were read at.
-type Versioned<T> = (u64, Arc<[T]>);
+pub(crate) type Versioned<T> = (u64, Arc<[T]>);
 
 /// A read and whether it is `version`'s answer (`false`: a busy core's
 /// older rows, to be read again).
@@ -351,7 +373,7 @@ pub(crate) struct Read<T> {
 /// with the older rows (or none), not fresh, read again next time;
 /// another refusal is none for the rest of the version (Swift
 /// `laneRowFailures`), so a failing read costs one call per version.
-fn read_at<K: std::hash::Hash + Eq, T>(
+pub(crate) fn read_at<K: std::hash::Hash + Eq, T>(
     cache: &mut HashMap<K, Versioned<T>>,
     key: K,
     version: u64,
@@ -449,8 +471,12 @@ impl DocumentModel {
             record: crate::record::RecordModel::default(),
             inputs: crate::lane_inputs::LaneInputs::default(),
             step: crate::step_entry::StepEntryModel::default(),
+            hidden_seen: Default::default(),
+            selection_serial: 0,
+            acted: Default::default(),
             relink: crate::relink::RelinkOffer::default(),
             bounce: crate::bounce::Bounce::default(),
+            in_place: Default::default(),
             for_daw: crate::for_daw::ForDaw::default(),
             dawproject: crate::dawproject::Dawproject::default(),
             aaf_export: crate::aaf::AafExport::default(),
@@ -463,6 +489,8 @@ impl DocumentModel {
             merge: crate::merge::Merge::default(),
             media_rows: Mutex::new(None),
             copies_read: Mutex::new(None),
+            loopers: Default::default(),
+            taps: None,
             surface_relay: crate::surface_relay::SurfaceRelay::default(),
             surface_steps: vec![],
             step_watch: StepWatch::default(),
@@ -470,6 +498,7 @@ impl DocumentModel {
             watch_steps: false,
             sent_count_in: None,
             surface_acting: false,
+            pattern_offer: None,
             learn,
             select_modify: Default::default(),
             nudge_settings: Default::default(),
@@ -477,6 +506,7 @@ impl DocumentModel {
             arrange_lanes: Default::default(),
             drum_grids: Default::default(),
             active_drum_grid: None,
+            step_editors: Default::default(),
             drum_extend: None,
             clipboard: Default::default(),
             clip_home: crate::clipboard::new_home(),
@@ -498,6 +528,7 @@ impl DocumentModel {
         model.refresh_record(true);
         model.reset_infos();
         model.refresh_lanes();
+        model.note_hidden();
         // A saved region that is gone opens on its track.
         model.drop_gone_regions();
         // The windows saved with the project get their editors' models.
@@ -508,20 +539,24 @@ impl DocumentModel {
     /// Takes a new snapshot: keeps the shown sequence if it still exists
     /// (else the first top-level one) and refetches lanes if needed.
     pub fn apply(&mut self, s: DocSnapshot) {
-        if let Some(e) = self.step_watch.observe(s.step, s.undo_label.as_deref())
-            && self.watch_steps
-        {
-            self.steps_seen.push(e);
+        if let Some(e) = self.step_watch.observe(s.step, s.undo_label.as_deref()) {
+            if e == StepEvent::Undo {
+                self.step_edit_undone();
+            }
+            if self.watch_steps {
+                self.steps_seen.push(e);
+            }
         }
         let moved = s.version != self.snapshot.version;
         if !s.edit_notes.is_empty() {
-            self.say(s.edit_notes.join(" "));
+            self.say(sentences(&s.edit_notes));
         }
         let gone = self
             .selected_seq
             .is_none_or(|id| !s.sequences.iter().any(|q| q.id == id));
         if gone {
             self.selected_seq = first_sequence(&s);
+            self.drop_pattern_offer();
             // The MIDI FX editor closes with the sequence it showed.
             self.input_fx.close();
         }
@@ -550,15 +585,16 @@ impl DocumentModel {
             self.end_text_editing(crate::sequences::SLOT_OWNER);
         }
         let slots = self.slot_states();
-        self.editor.prune(&s);
         {
             let reads = self.reads.get_mut().unwrap_or_else(|e| e.into_inner());
             reads
                 .rows
                 .retain(|seq, _| s.sequences.iter().any(|q| q.id == *seq));
-            reads.events.retain(|(seq, lane), _| {
+            let there = |(seq, lane): &(u64, u64)| {
                 s.lane_revs.iter().any(|r| r.seq == *seq && r.lane == *lane)
-            });
+            };
+            reads.events.retain(|track, _| there(track));
+            reads.patterns.retain(|track, _| there(track));
         }
         if moved {
             self.waves.document_changed();
@@ -567,6 +603,10 @@ impl DocumentModel {
             self.select_modify.snapshot_moved();
         }
         self.snapshot = s;
+        // A pattern can leave its track in the change that deletes it: its
+        // editors go along before those of the track close.
+        self.follow_moved_patterns();
+        self.editor.prune(&self.snapshot);
         // A selected strip can go with no mixer showing (an Undo of Add
         // Bus): no refetch prunes the selection then.
         if moved && !self.selected_strips().is_empty() {
@@ -574,12 +614,16 @@ impl DocumentModel {
         }
         self.reset_infos();
         self.refresh_lanes();
+        if moved {
+            self.drop_newly_hidden();
+        }
         // A slider's draft ends the moment its effect changed.
         self.midi_fx_document_changed();
         // Step entry ends the moment its track is gone.
         self.check_step_target();
         // An editor on a region that is gone shows its track.
         self.drop_gone_regions();
+        self.step_rows_changed();
         self.after_sync();
         // A pruned pane or window: each editor's slot follows (after the
         // gesture's own check, which says why it ended).
@@ -762,6 +806,7 @@ impl DocumentModel {
             return;
         }
         self.selected_seq = seq;
+        self.drop_pattern_offer();
         self.input_fx.close();
         self.refresh_lanes();
         // Step entry ends the moment another sequence is shown.
@@ -779,11 +824,10 @@ impl DocumentModel {
 
     /// The track that path `path`'s strip records from and monitors: of
     /// the shown sequence's tracks playing through it, the first armed
-    /// one, else the first (one rule for the mixer and the surfaces).
+    /// one, else the first; a hidden one only when all are (one rule for
+    /// the mixer and the surfaces).
     pub fn input_lane(&self, path: u64) -> Option<&LaneRow> {
-        let mut through = self.lanes.iter().filter(|l| l.audio_out == Some(path));
-        let first = through.clone().next();
-        through.find(|l| l.arm).or(first)
+        self.armed_or_first(|l| l.audio_out == Some(path))
     }
 
     #[doc(hidden)]
@@ -804,10 +848,11 @@ impl DocumentModel {
             .collect()
     }
 
-    /// The first selected lane of the shown sequence that still exists.
+    /// The first selected lane of the shown sequence, while it exists and
+    /// is not hidden: the track commands act on it.
     pub fn selected_lane(&self) -> Option<u64> {
         let first = *self.selected_lanes().first()?;
-        self.lanes.iter().any(|l| l.id == first).then_some(first)
+        self.visible_lanes().any(|l| l.id == first).then_some(first)
     }
 
     /// Selects a track; `extend` toggles it in the selection. The time
@@ -840,20 +885,20 @@ impl DocumentModel {
 
     /// Selects the track below (`down`) or above the selected ones: the
     /// first or the last track with none selected, and the same track at
-    /// either end.
+    /// either end. Hidden tracks are skipped.
     pub fn step_track(&mut self, down: bool) {
-        let Some(last) = self.lanes().len().checked_sub(1) else {
+        let shown: Vec<u64> = self.visible_lanes().map(|l| l.id).collect();
+        let Some(last) = shown.len().checked_sub(1) else {
             return;
         };
-        let picked: Vec<usize> = self
-            .lanes()
+        let picked: Vec<usize> = shown
             .iter()
             .enumerate()
             .filter(|(_, l)| {
                 self.selection
                     .lanes
                     .iter()
-                    .any(|r| r.lane == l.id && Some(r.seq) == self.selected_seq)
+                    .any(|r| r.lane == **l && Some(r.seq) == self.selected_seq)
             })
             .map(|(i, _)| i)
             .collect();
@@ -864,8 +909,7 @@ impl DocumentModel {
             (None, _, false) => last,
         };
         if picked != [to] {
-            let lane = self.lanes()[to].id;
-            self.select_track(lane, false);
+            self.select_track(shown[to], false);
         }
     }
 
@@ -880,14 +924,13 @@ impl DocumentModel {
     }
 
     /// A ruler drag: the time range over every track of the shown
-    /// sequence, no events (Swift `EditorModel.selectRange`).
+    /// sequence that is not hidden, no events (Swift `EditorModel.selectRange`).
     pub fn select_range(&mut self, range: TickRange) {
         let Some(seq) = self.selected_seq else { return };
         self.set_selection(SelectionRow {
             time_range: Some(range),
             lanes: self
-                .lanes
-                .iter()
+                .visible_lanes()
                 .map(|l| LaneRef { seq, lane: l.id })
                 .collect(),
             events: vec![],
@@ -959,6 +1002,30 @@ impl DocumentModel {
         }
     }
 
+    /// Whether any take of the song holds a pattern. Read once per
+    /// snapshot version.
+    pub fn has_pattern(&self) -> bool {
+        let version = self.snapshot.version;
+        let mut reads = lock(&self.reads);
+        match reads.pattern {
+            Some((v, has)) if v == version => has,
+            _ => {
+                let has = self.session.has_pattern();
+                reads.pattern = Some((version, has));
+                has
+            }
+        }
+    }
+
+    /// Track `lane` of `seq`'s patterns as last read, and at which version.
+    pub(crate) fn patterns_held(&self, seq: u64, lane: u64) -> Option<PatternsRead> {
+        lock(&self.reads).patterns.get(&(seq, lane)).cloned()
+    }
+
+    pub(crate) fn hold_patterns(&self, seq: u64, lane: u64, read: PatternsRead) {
+        lock(&self.reads).patterns.insert((seq, lane), read);
+    }
+
     /// Track `lane` (of the shown sequence)'s events in time order: see
     /// [`DocumentModel::lane_events`]. None for a track it does not have.
     pub fn shown_lane_events(&self, lane: u64) -> Arc<[EventRow]> {
@@ -1004,6 +1071,12 @@ impl DocumentModel {
             reads.event_failures.insert((seq, lane), version);
         }
         read
+    }
+
+    /// Whether this version's read of track `lane`'s events failed (not
+    /// Busy): its empty rows say nothing about what it holds.
+    pub(crate) fn events_failed(&self, seq: u64, lane: u64) -> bool {
+        lock(&self.reads).event_failures.get(&(seq, lane)) == Some(&self.snapshot.version)
     }
 
     /// The window of region `region` of track `lane` (slice midi-regions
@@ -1055,6 +1128,8 @@ impl DocumentModel {
         }
         self.selected_events = s.events.iter().copied().collect();
         self.selection = s;
+        self.selection_serial += 1;
+        self.note_hidden();
     }
 
     /// Applies the result of an edit call: the snapshot is taken and the
@@ -1340,6 +1415,13 @@ impl DocumentModel {
         if name.is_empty() || unchanged {
             return;
         }
+        // Locked while the name was typed: say which name went.
+        if let Some(l) = self.lanes.iter().find(|l| l.id == lane && l.locked) {
+            let track = &l.name;
+            let said =
+                format!("{track} is locked. The new name \u{201C}{name}\u{201D} was not kept.");
+            return self.say(said);
+        }
         let edit = LaneEdit::Rename {
             seq,
             lane,
@@ -1479,8 +1561,8 @@ impl DocumentModel {
     }
 
     /// Undo and Redo do nothing, silently, while the plugin host is busy;
-    /// while a drag or a Normalize is open they are refused in the status
-    /// line.
+    /// while a drag ([`DocumentModel::steps_wait`]) or a Normalize is open
+    /// they are refused in the status line.
     pub fn undo(&mut self) {
         self.step("Undo Failed", |s| s.undo());
     }
@@ -1494,7 +1576,7 @@ impl DocumentModel {
         title: &str,
         body: impl FnOnce(&dyn DocSession) -> Result<DocSnapshot, VizError>,
     ) {
-        if self.editor.gesture_open() {
+        if self.steps_wait() {
             self.say(GESTURE_OPEN.into());
             return;
         }
@@ -1563,6 +1645,18 @@ impl DocumentModel {
             Err(e) => {
                 self.alert = Some(AlertItem::from_error(&e, "Save Failed"));
                 SaveAction::Failed(error_message(&e))
+            }
+        }
+    }
+
+    /// After a Save that a close follows: whether its loops are saved too.
+    /// If not, an alert says which, and the document must stay open.
+    pub fn save_loops(&mut self) -> bool {
+        match self.session.save_loops() {
+            Ok(()) => true,
+            Err(e) => {
+                self.alert = Some(AlertItem::from_error(&e, "Save Failed"));
+                false
             }
         }
     }

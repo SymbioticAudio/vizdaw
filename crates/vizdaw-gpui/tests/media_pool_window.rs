@@ -18,7 +18,7 @@ use vizdaw_app::DocumentStore;
 use vizdaw_app::panels::PanelSpec;
 use vizdaw_app::plugin_manager::{REVEAL, Revealer};
 use vizdaw_app::relink::HELD_HELP;
-use vizdaw_app::testing::{FakeCore, FakeSession, JobRequest, JobScript, media_fake};
+use vizdaw_app::testing::{FakeCore, FakeSession, JobRequest, JobScript, four_four, media_fake};
 use vizdaw_gpui::app_state::media_pool_title;
 use vizdaw_gpui::file_panels::{Chosen, PanelBackend, PanelPlace, set_backend};
 use vizdaw_gpui::media_pool::PoolLabels;
@@ -91,6 +91,8 @@ fn world(cx: &mut TestAppContext, n: usize) -> World {
     let fakes: Vec<Arc<FakeSession>> = (0..n).map(|_| Arc::new(media_fake())).collect();
     let core = Arc::new(FakeCore::new());
     for f in &fakes {
+        // A tempo to tap.
+        f.set_info(3, four_four(3));
         core.hand_out("new_demo", f.clone());
     }
     let store = DocumentStore::with_core(core);
@@ -661,4 +663,24 @@ fn a_steady_pool_reads_nothing(cx: &mut TestAppContext) {
         vcx.run_until_parked();
     }
     assert_eq!(w.docs[0].fake.media_reads(), reads + 1);
+}
+
+/// Tap Tempo's key works from this window, so its Esc does too.
+#[gpui::test]
+fn escape_in_the_pool_window_drops_taps(cx: &mut TestAppContext) {
+    let w = world(cx, 1);
+    w.open_pool(0, cx);
+    let doc = w.docs[0].id;
+    let mut pool = w.pool_cx(0, cx);
+    pool.update(|window, _| window.activate_window());
+    pool.run_until_parked();
+    pool.dispatch_action(RunCommand::new("transport.tap_tempo"));
+    pool.run_until_parked();
+    let tapping = |cx: &TestAppContext| {
+        w.app
+            .read_with(cx, |a, _| a.store.document(doc).unwrap().tapping())
+    };
+    assert!(tapping(cx));
+    pool.simulate_keystrokes("escape");
+    assert!(!tapping(cx));
 }

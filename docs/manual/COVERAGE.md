@@ -8,7 +8,7 @@ commands: []
 
 Every command in the registry and the manual page(s) that document it. Generated from the pages' `commands` front matter. "Flag" marks commands whose purpose for a musician is unclear or that cannot run as listed.
 
-Commands: 337. Covered: 337. Flagged: 9.
+Commands: 418. Covered: 418. Flagged: 9.
 
 | Command | Menu | Title | Page(s) | Flag |
 |---|---|---|---|---|
@@ -66,10 +66,12 @@ Commands: 337. Covered: 337. Flagged: 9.
 | `editors.strip_chart` | Editors | Strip Chart | [editors.md](editors.md), [strip-chart.md](strip-chart.md) |  |
 | `editors.drum_grid` | Editors | Drum Grid | [drum-grid.md](drum-grid.md), [editors.md](editors.md) |  |
 | `editors.audio_editor` | Editors | Audio Editor | [audio-regions.md](audio-regions.md) |  |
+| `editors.step_editor` | Editors | Step Editor | [step-editor.md](step-editor.md) |  |
 | `editors.piano_roll_window` | Editors | Open Piano Roll in Window | [editors.md](editors.md) |  |
 | `editors.list_window` | Editors | Open List in Window | [editors.md](editors.md), [list-editor.md](list-editor.md) |  |
 | `editors.strip_chart_window` | Editors | Open Strip Chart in Window | [editors.md](editors.md), [strip-chart.md](strip-chart.md) |  |
 | `editors.drum_grid_window` | Editors | Open Drum Grid in Window | [drum-grid.md](drum-grid.md), [editors.md](editors.md) |  |
+| `editors.step_editor_window` | Editors | Open Step Editor in Window | [step-editor.md](step-editor.md) |  |
 | `editors.close_detail` | Editors | Close Detail Editor | [editors.md](editors.md) |  |
 | `editors.insert_event` | Editors | Insert Event | [list-editor.md](list-editor.md) |  |
 | `editors.nudge_earlier` | Editors | Nudge Earlier | [editors.md](editors.md) |  |
@@ -126,6 +128,7 @@ Commands: 337. Covered: 337. Flagged: 9.
 | `transport.loop_to_selection` | Transport | Set Loop to Selection | [transport-and-click.md](transport-and-click.md) |  |
 | `transport.insert_tempo` | Transport | Insert Tempo Change | [markers-and-tempo.md](markers-and-tempo.md) |  |
 | `transport.insert_meter` | Transport | Insert Meter Change | [markers-and-tempo.md](markers-and-tempo.md) |  |
+| `transport.tap_tempo` | Transport | Tap Tempo | [markers-and-tempo.md](markers-and-tempo.md) |  |
 | `transport.overdub` | Transport | Overdub | [recording.md](recording.md) |  |
 | `transport.punch` | Transport | Punch | [recording.md](recording.md) |  |
 | `transport.click` | Transport | Click | [transport-and-click.md](transport-and-click.md) |  |
@@ -170,6 +173,7 @@ Commands: 337. Covered: 337. Flagged: 9.
 | `region.delete` | Region | Delete Region | [audio-regions.md](audio-regions.md), [midi-regions.md](midi-regions.md) |  |
 | `region.join` | Region | Join Regions | [midi-regions.md](midi-regions.md) |  |
 | `region.mute` | Region | Mute Region | [midi-regions.md](midi-regions.md) |  |
+| `region.bounce_in_place` | Region | Bounce in Place | [bounce-in-place.md](bounce-in-place.md) |  |
 | `region.loop` | Region | Loop Region | [midi-regions.md](midi-regions.md) |  |
 | `region.create` | Region | Create Region | [midi-regions.md](midi-regions.md) |  |
 | `edit.cut` | Edit | Cut | [editors.md](editors.md) |  |
@@ -267,13 +271,18 @@ Commands: 337. Covered: 337. Flagged: 9.
 | `track.duplicate` | Track | Duplicate Track | [tracks.md](tracks.md) |  |
 | `track.delete` | Track | Delete Track | [tracks.md](tracks.md) |  |
 | `track.rename` | Track | Rename Track | [tracks.md](tracks.md) |  |
+| `track.bounce_in_place` | Track | Bounce in Place | [bounce-in-place.md](bounce-in-place.md) |  |
 | `track.select_previous` | Track | Select Previous Track | [tracks.md](tracks.md) |  |
 | `track.select_next` | Track | Select Next Track | [tracks.md](tracks.md) |  |
+| `track.hide` | Track | Hide Track | [tracks.md](tracks.md) |  |
+| `track.show_all_hidden` | Track | Show All Hidden Tracks | [tracks.md](tracks.md) |  |
+| `track.lock` | Track | Lock Track | [tracks.md](tracks.md) |  |
 | `track.make_mine` | Track | Make Mine | [tracks.md](tracks.md) |  |
 | `track.choose_take` | Track | Choose Take | [tracks.md](tracks.md) |  |
 | `track.rename_take` | Track | Rename Take | [tracks.md](tracks.md) |  |
 | `track.delete_take` | Track | Delete Take | [tracks.md](tracks.md) |  |
 | `plugins.show_panels` | Settings | Show Plug-in Panels | [built-in-effects.md](built-in-effects.md) |  |
+| `plugins.show_presets_folder` | Settings | Show Presets Folder | [presets.md](presets.md) |  |
 | `plugins.new_channel_eq` | Settings | Put an EQ on New Channels | [mixer.md](mixer.md) |  |
 | `plugins.install_multiq` | Settings | (bundled EQ installer; registry title names the EQ) | [instruments-and-plug-ins.md](instruments-and-plug-ins.md) | macOS only and only in builds with the bundled EQ feature; not registered otherwise, so named in the page body but not in its front matter. |
 | `plugins.default_eq` | Settings | EQ for New Channels | [mixer.md](mixer.md), [channel-eq.md](channel-eq.md) |  |
@@ -318,7 +327,7 @@ Commands: 337. Covered: 337. Flagged: 9.
 | `mixer.add_send` | Mixer | Add Send | [mixer.md](mixer.md) |  |
 | `mixer.set_send` | Mixer | Set Send | [mixer.md](mixer.md) |  |
 | `mixer.remove_send` | Mixer | Remove Send | [mixer.md](mixer.md) |  |
-| `mixer.add_insert` | Mixer | Add Insert | [mixer.md](mixer.md), [built-in-effects.md](built-in-effects.md), [channel-eq.md](channel-eq.md), [compressor.md](compressor.md), [delay.md](delay.md), [gate.md](gate.md), [limiter.md](limiter.md), [modulation.md](modulation.md), [reverb.md](reverb.md), [saturator.md](saturator.md), [utility.md](utility.md) |  |
+| `mixer.add_insert` | Mixer | Add Insert | [mixer.md](mixer.md), [built-in-effects.md](built-in-effects.md), [channel-eq.md](channel-eq.md), [compressor.md](compressor.md), [delay.md](delay.md), [gate.md](gate.md), [limiter.md](limiter.md), [looper.md](looper.md), [modulation.md](modulation.md), [reverb.md](reverb.md), [saturator.md](saturator.md), [utility.md](utility.md) |  |
 | `mixer.remove_insert` | Mixer | Remove Insert | [mixer.md](mixer.md) |  |
 | `mixer.move_insert` | Mixer | Move Insert | [mixer.md](mixer.md) |  |
 | `mixer.set_bypass` | Mixer | Bypass Insert | [mixer.md](mixer.md) |  |
@@ -326,7 +335,10 @@ Commands: 337. Covered: 337. Flagged: 9.
 | `mixer.set_sidechain` | Mixer | Set Sidechain | [mixer.md](mixer.md), [compressor.md](compressor.md), [gate.md](gate.md) |  |
 | `mixer.replace_insert` | Mixer | Replace Insert | [mixer.md](mixer.md) |  |
 | `mixer.set_param` | Mixer | Set Plug-in Parameter | [instruments-and-plug-ins.md](instruments-and-plug-ins.md), [built-in-effects.md](built-in-effects.md), [channel-eq.md](channel-eq.md), [compressor.md](compressor.md), [delay.md](delay.md), [gate.md](gate.md), [limiter.md](limiter.md), [modulation.md](modulation.md), [reverb.md](reverb.md), [saturator.md](saturator.md), [utility.md](utility.md) |  |
-| `mixer.load_preset` | Mixer | Load Preset | [built-in-effects.md](built-in-effects.md), [channel-eq.md](channel-eq.md), [compressor.md](compressor.md), [delay.md](delay.md), [gate.md](gate.md), [limiter.md](limiter.md), [modulation.md](modulation.md), [reverb.md](reverb.md), [saturator.md](saturator.md), [utility.md](utility.md) |  |
+| `mixer.load_preset` | Mixer | Load Preset | [built-in-effects.md](built-in-effects.md), [channel-eq.md](channel-eq.md), [compressor.md](compressor.md), [delay.md](delay.md), [gate.md](gate.md), [limiter.md](limiter.md), [modulation.md](modulation.md), [presets.md](presets.md), [reverb.md](reverb.md), [saturator.md](saturator.md), [utility.md](utility.md) |  |
+| `mixer.save_preset` | Mixer | Save Preset | [presets.md](presets.md) |  |
+| `mixer.rename_preset` | Mixer | Rename Preset | [presets.md](presets.md) |  |
+| `mixer.delete_preset` | Mixer | Delete Preset | [presets.md](presets.md) |  |
 | `mixer.remove_bus` | Mixer | Remove Bus | [mixer.md](mixer.md) |  |
 | `mixer.new_group` | Mixer | Group | [groups-and-vcas.md](groups-and-vcas.md), [mixer-channel-menu.md](mixer-channel-menu.md) |  |
 | `mixer.rename_group` | Mixer | Rename Group | [groups-and-vcas.md](groups-and-vcas.md) |  |
@@ -350,6 +362,74 @@ Commands: 337. Covered: 337. Flagged: 9.
 | `file.open_copy` | File | Open Co-Producer Copy… | [co-producer.md](co-producer.md) |  |
 | `settings.co_producer_metrics` | Settings | Count Where My Time Goes | [co-producer.md](co-producer.md) |  |
 | `settings.delete_time_records` | Settings | Delete All Time Records | [co-producer.md](co-producer.md) |  |
+| `looper.loop_1` | Looper | Loop 1 | [looper.md](looper.md) |  |
+| `looper.loop_2` | Looper | Loop 2 | [looper.md](looper.md) |  |
+| `looper.stop` | Looper | Stop Loops | [looper.md](looper.md) |  |
+| `looper.clear` | Looper | Clear Loop | [looper.md](looper.md) |  |
+| `looper.clear_all` | Looper | Clear Both Loops | [looper.md](looper.md) |  |
+| `looper.undo_layer` | Looper | Undo Layer | [looper.md](looper.md) |  |
+| `looper.redo_layer` | Looper | Redo Layer | [looper.md](looper.md) |  |
+| `looper.reverse` | Looper | Reverse Loop | [looper.md](looper.md) |  |
+| `looper.half` | Looper | Half Speed | [looper.md](looper.md) |  |
+| `looper.to_track` | Looper | Loop to Track | [looper.md](looper.md) |  |
+| `looper.set_length` | Looper | Set Loop Length | [looper.md](looper.md) |  |
+| `looper.set_level` | Looper | Set Loop Level | [looper.md](looper.md) |  |
+| `looper.set_option` | Looper | Set Looper Option | [looper.md](looper.md) |  |
+| `looper.set_output` | Looper | Set Loop Output | [looper.md](looper.md) |  |
+| `looper.next_output` | Looper | Next Loop Output | [looper.md](looper.md) |  |
+| `pattern.get` | Pattern | Show Pattern | [step-editor.md](step-editor.md) |  |
+| `pattern.create` | Pattern | Create Pattern | [step-editor.md](step-editor.md) |  |
+| `pattern.set_steps` | Pattern | Change Steps | [step-editor.md](step-editor.md) |  |
+| `pattern.set_row` | Pattern | Change Row | [step-editor.md](step-editor.md) |  |
+| `pattern.add_row` | Pattern | Add Row | [step-editor.md](step-editor.md) |  |
+| `pattern.remove_row` | Pattern | Remove Row | [step-editor.md](step-editor.md) |  |
+| `pattern.row_up` | Pattern | Move Row Up | [step-editor.md](step-editor.md) |  |
+| `pattern.row_down` | Pattern | Move Row Down | [step-editor.md](step-editor.md) |  |
+| `pattern.spread` | Pattern | Spread Hits | [step-editor.md](step-editor.md) |  |
+| `pattern.turn` | Pattern | Turn Row | [step-editor.md](step-editor.md) |  |
+| `pattern.set_swing` | Pattern | Change Swing | [step-editor.md](step-editor.md) |  |
+| `pattern.to_notes` | Pattern | Convert to Notes | [step-editor.md](step-editor.md) |  |
+| `pattern.from_notes` | Pattern | Make Pattern | [step-editor.md](step-editor.md) |  |
+| `pattern.select` | Pattern | Select Step | [step-editor.md](step-editor.md) |  |
+| `pattern.next_row` | Pattern | Next Row | [step-editor.md](step-editor.md) |  |
+| `pattern.previous_row` | Pattern | Previous Row | [step-editor.md](step-editor.md) |  |
+| `pattern.next_step` | Pattern | Next Step | [step-editor.md](step-editor.md) |  |
+| `pattern.previous_step` | Pattern | Previous Step | [step-editor.md](step-editor.md) |  |
+| `pattern.next_bar` | Pattern | Next Bar | [step-editor.md](step-editor.md) |  |
+| `pattern.previous_bar` | Pattern | Previous Bar | [step-editor.md](step-editor.md) |  |
+| `pattern.show_repeats` | Pattern | Show Repeats | [step-editor.md](step-editor.md) |  |
+| `pattern.toggle_step` | Pattern | Toggle Step | [step-editor.md](step-editor.md) |  |
+| `pattern.velocity_up` | Pattern | Velocity Up | [step-editor.md](step-editor.md) |  |
+| `pattern.velocity_down` | Pattern | Velocity Down | [step-editor.md](step-editor.md) |  |
+| `pattern.repeats_up` | Pattern | More Repeats | [step-editor.md](step-editor.md) |  |
+| `pattern.repeats_down` | Pattern | Fewer Repeats | [step-editor.md](step-editor.md) |  |
+| `pattern.longer` | Pattern | Longer Row | [step-editor.md](step-editor.md) |  |
+| `pattern.shorter` | Pattern | Shorter Row | [step-editor.md](step-editor.md) |  |
+| `pattern.next_size` | Pattern | Next Step Size | [step-editor.md](step-editor.md) |  |
+| `pattern.rename_row` | Pattern | Rename Row | [step-editor.md](step-editor.md) |  |
+| `pattern.change_note` | Pattern | Change Note | [step-editor.md](step-editor.md) |  |
+| `pattern.hit_length` | Pattern | Hit Length | [step-editor.md](step-editor.md) |  |
+| `pattern.mute_row` | Pattern | Mute Row | [step-editor.md](step-editor.md) |  |
+| `pattern.fewer_hits` | Pattern | Fewer Hits | [step-editor.md](step-editor.md) |  |
+| `pattern.more_hits` | Pattern | More Hits | [step-editor.md](step-editor.md) |  |
+| `pattern.swing_up` | Pattern | More Swing | [step-editor.md](step-editor.md) |  |
+| `pattern.swing_down` | Pattern | Less Swing | [step-editor.md](step-editor.md) |  |
+| `pattern.step_1` | Pattern | Step 1 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_2` | Pattern | Step 2 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_3` | Pattern | Step 3 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_4` | Pattern | Step 4 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_5` | Pattern | Step 5 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_6` | Pattern | Step 6 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_7` | Pattern | Step 7 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_8` | Pattern | Step 8 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_9` | Pattern | Step 9 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_10` | Pattern | Step 10 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_11` | Pattern | Step 11 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_12` | Pattern | Step 12 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_13` | Pattern | Step 13 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_14` | Pattern | Step 14 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_15` | Pattern | Step 15 | [step-editor.md](step-editor.md) |  |
+| `pattern.step_16` | Pattern | Step 16 | [step-editor.md](step-editor.md) |  |
 
 ## Planned commands (upcoming pages)
 

@@ -50,18 +50,21 @@ use vizdaw_app::app_icon::AppIcon;
 use vizdaw_app::arrangement::{
     self as model, ArrangeCursor, ArrangementFrame, ArrangementHit, AutoScroll, BlockDragState,
     DisplayRow, EdgeDragState, Geometry, GridKind, LANE_INSET, LaneDragKind, LanePress, LoopBrace,
-    LoopPress, MachineEvent, MeterBars, PageFollow, Phase, RULER_HEIGHT, Rect, RowHeights,
-    RulerSelection, TempoDragKind, TimeAxis, ToolMachine, WheelScroll, ZOOM_STEP, a11y_label_in,
-    bar_length, grid_lines_in, is_light, label_every, region_a11y_label, region_name, sketch,
+    LoopPress, MachineEvent, MeterBars, PATTERN_MARK_WIDTH, PageFollow, Phase, RULER_HEIGHT, Rect,
+    RowHeights, RulerSelection, TempoDragKind, TimeAxis, ToolMachine, WheelScroll, ZOOM_STEP,
+    a11y_label_in, bar_length, grid_lines_in, is_light, label_every, pattern_mark, pattern_sketch,
+    region_a11y_label, region_name, sketch,
 };
 use vizdaw_app::audio_editor::handles;
 use vizdaw_app::automation_lane::{
     LanePoint, LaneView, ShapeMenu, curve_path, tempo_map_of, tempo_points,
 };
+use vizdaw_app::bounce_in_place::{self, TITLE as BOUNCE_IN_PLACE};
 use vizdaw_app::drop_import::dropped_files;
 use vizdaw_app::editor::{BlockRuleSetting, DetailEditorKind, Division, LightMode, Snap, Tool};
 use vizdaw_app::growing_take::{GrowingTake, HeldPiece, TakeView};
 use vizdaw_app::list::MapChange;
+use vizdaw_app::pattern_hits::LanePatterns;
 use vizdaw_app::region_commands::{
     JOIN, JOIN_ID, LOOP, MUTE, OPEN_IN_DRUM_EDITOR, RENAME, SPLIT_AT_PLAYHEAD, UNMUTE, loop_entries,
 };
@@ -319,6 +322,12 @@ pub mod colors {
     /// A note's fill alpha on the edit track, and on the others.
     pub const NOTE_ACTIVE_ALPHA: f32 = 0.85;
     pub const NOTE_ALPHA: f32 = 0.4;
+    /// What a pattern plays, in the Piano Roll and the Drum Grid: a faint
+    /// fill, and a dashed outline that no note of the track has.
+    pub const PATTERN_HIT_ALPHA: f32 = 0.25;
+    pub const PATTERN_LINE_ALPHA: f32 = 0.6;
+    /// The outline of a muted one, which has no fill.
+    pub const PATTERN_MUTED_LINE_ALPHA: f32 = 0.3;
 }
 
 /// How often auto-scroll steps while a ruler drag is near an edge.
@@ -624,16 +633,21 @@ impl Arrangement {
         !matches!(self.machine.phase(), Phase::Idle)
     }
 
-    /// Closes the block menu and the division menu; false when none was
-    /// open.
-    pub(crate) fn close_menus(&mut self) -> bool {
-        let open = self.block_menu.is_some()
+    /// Whether a menu of it is open: what [`Self::close_menus`] closes.
+    pub(crate) fn any_menu_open(&self) -> bool {
+        self.block_menu.is_some()
             || self.fade_menu.is_some()
             || self.ruler_menu.is_some()
             || self.lane_menu.is_some()
             || self.division_open
             || self.blocks_open
-            || self.light_open;
+            || self.light_open
+    }
+
+    /// Closes the block menu and the division menu; false when none was
+    /// open.
+    pub(crate) fn close_menus(&mut self) -> bool {
+        let open = self.any_menu_open();
         self.block_menu = None;
         self.fade_menu = None;
         self.ruler_menu = None;
@@ -653,8 +667,21 @@ impl Arrangement {
     ) -> Option<crate::track_headers::HeaderEntry> {
         let lane = self.block_menu.as_ref()?.lane;
         let seq = d.selected_seq()?;
-        let row = d.lanes().iter().find(|l| l.id == lane)?;
+        let row = d.visible_lanes().find(|l| l.id == lane)?;
         Some(crate::track_headers::takes_entries(seq, row))
+    }
+
+    /// Closes the block, fade and lane menus whose track is not among
+    /// `shown`, the tracks with a row: their items would edit what is out
+    /// of sight.
+    pub(crate) fn close_stale_menus(&mut self, shown: &[LaneRow]) {
+        let gone = |lane: u64| !shown.iter().any(|l| l.id == lane);
+        self.block_menu.take_if(|m| gone(m.lane));
+        self.fade_menu.take_if(|m| gone(m.lane.lane));
+        self.lane_menu.take_if(|m| match m.on {
+            LaneOn::Lane { lane, .. } => gone(lane),
+            LaneOn::Tempo => false,
+        });
     }
 
     /// How many rows the last frame built state for (only the visible
@@ -1125,8 +1152,8 @@ impl ToolbarState {
 
 /// The open block menu at the press (Swift `blockMenu`,
 /// `E/ArrangementView.swift:566-598`): a reference's Open Sequence,
-/// Parameters…, Make Private Copy, Flatten and Re-point To ▸; an events
-/// block's detail editors and Make Reference; then Takes ▸ for the
+/// Parameters…, Make Private Copy, Flatten, Re-point To ▸ and Bounce in
+/// Place; an events block's detail editors and Make Reference; then Takes ▸ for the
 /// block's track, a separator, and Delete.
 fn block_menu(
     menu: &BlockMenu,
@@ -1149,7 +1176,8 @@ fn block_menu(
         menu.block.kind,
         BlockKind::MidiRegion | BlockKind::AudioRegion
     ) {
-        // Open in Piano Roll / List / Drum Editor, Rename…, Mute, Loop ▸
+        // Open in Piano Roll / List / Drum Editor, Rename…, Mute, Bounce in
+        // Place, Loop ▸
         // (a MIDI region's), Split at Playhead, Join (with two or more
         // regions selected), Make Reference, then Takes and Delete below.
         items.extend([choose(OPEN_IN_PIANO_ROLL), choose(OPEN_IN_LIST)]);
@@ -1159,6 +1187,7 @@ fn block_menu(
         items.extend([
             choose(RENAME),
             choose(if menu.block.muted { UNMUTE } else { MUTE }),
+            choose(BOUNCE_IN_PLACE),
         ]);
         if menu.block.kind == BlockKind::MidiRegion {
             // Off, 2 to 16, Until next region; the current one checked.
@@ -1202,6 +1231,7 @@ fn block_menu(
             choose(MAKE_PRIVATE_COPY),
             choose(FLATTEN),
             CascadeEntry::submenu(RE_POINT_TO, targets),
+            choose(BOUNCE_IN_PLACE),
         ]);
     }
     if let Some(takes) = takes {
@@ -1912,6 +1942,8 @@ pub struct DrawnBlock {
     pub rect: Rect,
     pub label: Option<String>,
     pub notes: Vec<Rect>,
+    /// The step mark of a pattern's box (empty: none).
+    pub mark: Vec<Rect>,
     /// A looped region's lighter repeat (MIDI regions Task 18).
     pub ghost: bool,
 }
@@ -1929,6 +1961,8 @@ pub struct RowState {
     /// block's index and each repeat's span (MIDI regions Task 18).
     pub ghosts: Vec<(usize, GhostSpans)>,
     pub events: Arc<[EventRow]>,
+    /// What its patterns play.
+    pub patterns: Arc<LanePatterns>,
     /// Its audio regions near the view, with their names and waveforms
     /// as held.
     pub regions: Vec<RegionState>,
@@ -2040,6 +2074,11 @@ impl ArrangementState {
                 } else {
                     Arc::from([])
                 };
+                let patterns = if blocks.iter().any(|b| b.pattern) {
+                    doc.shown_lane_patterns(l.id)
+                } else {
+                    Arc::default()
+                };
                 let regions = events
                     .iter()
                     .filter(|e| e.kind == EventKindRow::AudioRegion)
@@ -2073,6 +2112,7 @@ impl ArrangementState {
                     index,
                     name: l.name.clone(),
                     events,
+                    patterns,
                     ghosts,
                     blocks,
                     regions,
@@ -2468,6 +2508,8 @@ struct BlockDraw {
     selected: bool,
     label: Option<String>,
     sketch: Vec<Rect>,
+    /// A pattern's step mark, before its name.
+    mark: Vec<Rect>,
     /// Outline only.
     light: bool,
     /// Its audio regions in view.
@@ -2538,14 +2580,15 @@ impl Scene {
                 let spans = row.ghosts.iter().find(|(x, _)| *x == at);
                 let mut drawn = None;
                 if let Some((_, spans)) = spans {
-                    let d = self.block(b, rect, row, state, light);
+                    let d = self.block(b, rect, row, state, light, (w, spans));
                     blocks.extend(self.ghosts(&d, spans, (b, i), &body));
                     drawn = Some(d);
                 }
                 if !rect.intersects(&body) {
                     continue;
                 }
-                let mut drawn = drawn.unwrap_or_else(|| self.block(b, rect, row, state, light));
+                let mut drawn =
+                    drawn.unwrap_or_else(|| self.block(b, rect, row, state, light, (w, &[])));
                 recorder.record(
                     "button",
                     &a11y_label_in(b, &row.name, &state.bars),
@@ -2930,6 +2973,7 @@ impl Scene {
         row: &RowState,
         state: &ArrangementState,
         light: bool,
+        (width, passes): (f32, &[(i64, i64)]),
     ) -> BlockDraw {
         let reference = b.kind == BlockKind::Reference;
         let selected =
@@ -2954,8 +2998,18 @@ impl Scene {
             selected,
             light,
             label: label.filter(|_| wide && !light),
-            sketch: if !reference && wide && !light {
+            sketch: if reference || !wide || light {
+                vec![]
+            } else if b.pattern {
+                match pass_in_view(b, passes, &self.axis, width) {
+                    Some(seen) => pattern_sketch(b, &rect, &row.patterns, &self.axis, seen),
+                    None => vec![],
+                }
+            } else {
                 sketch(b, &rect, &row.events, &self.axis)
+            },
+            mark: if b.pattern && wide && !light {
+                pattern_mark(&rect)
             } else {
                 vec![]
             },
@@ -2994,7 +3048,8 @@ impl Scene {
                     .sketch
                     .iter()
                     .map(|n| Rect { x: n.x + dx, ..*n })
-                    .filter(|n| n.x < rect.x + rect.width)
+                    .filter(|n| n.x < (rect.x + rect.width).min(body.max_x()))
+                    .filter(|n| n.max_x() > body.x)
                     .map(|n| Rect {
                         width: n.width.min(rect.x + rect.width - n.x),
                         ..n
@@ -3007,6 +3062,7 @@ impl Scene {
                     selected: false,
                     label: None,
                     sketch,
+                    mark: vec![],
                     light: drawn.light,
                     regions: vec![],
                     tint: drawn.tint,
@@ -3015,6 +3071,26 @@ impl Scene {
             })
             .collect()
     }
+}
+
+/// The ticks of pattern `b`'s first pass that show somewhere in a view
+/// `width` points wide: in its own box, or in one of the `passes` after it,
+/// which draw it again.
+fn pass_in_view(
+    b: &BlockRow,
+    passes: &[(i64, i64)],
+    axis: &TimeAxis,
+    width: f32,
+) -> Option<(i64, i64)> {
+    let (left, right) = (axis.tick_at(0.), axis.tick_at(width).saturating_add(1));
+    std::iter::once((b.start, b.end))
+        .chain(passes.iter().copied())
+        .filter_map(|(start, end)| {
+            let (from, to) = (start.max(left), end.min(right));
+            let first = b.start.saturating_sub(start);
+            (from < to).then_some((from.saturating_add(first), to.saturating_add(first)))
+        })
+        .reduce(|a, p| (a.0.min(p.0), a.1.max(p.1)))
 }
 
 /// Block `b` draws the audio regions it holds: an audio region's box, or
@@ -3036,6 +3112,7 @@ impl Prepared {
                 rect: b.rect,
                 label: b.label.clone(),
                 notes: b.sketch.clone(),
+                mark: b.mark.clone(),
                 ghost: b.ghost,
             })
             .collect()
@@ -3337,17 +3414,32 @@ fn paint_block(
             with_alpha(colors::label(), sketch_alpha),
         ));
     }
+    let clip = rect(
+        r.x + 3.,
+        r.y + 1.,
+        (r.width - 6.).max(0.),
+        (r.height - 2.).max(0.),
+    );
+    if !b.mark.is_empty() {
+        window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+            for step in &b.mark {
+                window.paint_quad(fill(
+                    rect(step.x, step.y, step.width, step.height),
+                    rgb(colors::label()),
+                ));
+            }
+        });
+    }
     if let Some(text) = &b.label {
-        let clip = rect(
-            r.x + 3.,
-            r.y + 1.,
-            (r.width - 6.).max(0.),
-            (r.height - 2.).max(0.),
-        );
+        let after_mark = if b.mark.is_empty() {
+            0.
+        } else {
+            PATTERN_MARK_WIDTH
+        };
         window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
             paint_text(
                 text,
-                inside.origin.x + px(4.),
+                inside.origin.x + px(4. + after_mark),
                 inside.origin.y + px(3.),
                 colors::label(),
                 window,
@@ -3600,6 +3692,9 @@ impl DocumentWindow {
         if events.is_empty() {
             return;
         }
+        let Some(events) = self.with_model(cx, |d| d.drop_hidden_presses(events)) else {
+            return;
+        };
         let frame = self.arrangement.frame();
         let mut drag = self.arrangement.block_drag.take();
         let mut handle = self.arrangement.handle_drag.take();
@@ -4032,6 +4127,15 @@ impl DocumentWindow {
             if let Some(region) = menu.block.region {
                 let name = menu.block.name.clone().unwrap_or_default();
                 crate::sheets::rename_region::show(self, region, &name, window, cx);
+            }
+            cx.notify();
+            return;
+        }
+        if title == BOUNCE_IN_PLACE {
+            let region = bounce_in_place::block_id(&menu.block);
+            let request = self.read_model(cx, |d| bounce_in_place::from_region(d, region?));
+            if let Some(r) = request.flatten() {
+                crate::sheets::bounce_in_place::bounce(self, r, window, cx);
             }
             cx.notify();
             return;

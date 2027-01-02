@@ -2,6 +2,7 @@
 
 use crate::automation::AutomationTarget;
 use crate::ids::{DestId, EventId, MediaId, SeqId};
+use crate::pattern::StepPattern;
 use crate::shape::SegmentShape;
 use crate::time::Tick;
 use im::Vector;
@@ -88,6 +89,14 @@ impl Event {
     /// The take key `(tick, id)` this event is stored under.
     pub fn key(&self) -> (Tick, EventId) {
         (self.tick, self.id)
+    }
+
+    /// The pattern of a MIDI region that has one.
+    pub fn pattern(&self) -> Option<&Arc<StepPattern>> {
+        match &self.body {
+            EventBody::MidiRegion { pattern, .. } => pattern.as_ref(),
+            _ => None,
+        }
     }
 }
 
@@ -210,6 +219,10 @@ pub enum EventBody {
         /// Absent in files when unset.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fill_cap: Option<Tick>,
+        /// The steps it plays. A region with a pattern owns no events.
+        /// Absent in files when unset.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pattern: Option<Arc<StepPattern>>,
     },
     /// An automation point: drives `target` to `value` from here (editors
     /// spec §4d); values between points ramp unless the target is stepped.
@@ -323,6 +336,7 @@ impl EventBody {
             name: None,
             loop_count: LoopCount::Count(1),
             fill_cap: None,
+            pattern: None,
         }
     }
 

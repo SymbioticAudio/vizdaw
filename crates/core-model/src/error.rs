@@ -12,14 +12,17 @@ pub enum ModelError {
         /// The cycle, first element repeated at the end.
         path: Vec<SeqId>,
     },
-    /// An output, send or sidechain would make the routing graph cyclic.
+    /// An output, send, sidechain or loop would make the routing graph cyclic.
     /// `path` starts and ends with the same strip.
-    #[error("routing cycle through strips {path:?}")]
+    #[error("The routing cannot go in a circle: {way}.")]
     RoutingCycle {
         /// The cycle, first element repeated at the end.
         path: Vec<StripId>,
+        /// The same by the strips' names, with a loop where only it leads on:
+        /// "Audio 1 (Loop 2) → Drums → Audio 1".
+        way: String,
     },
-    /// An output or send targets a strip it may not target.
+    /// An output, send or loop targets a strip it may not target.
     #[error("{strip} cannot route to {target}: {reason}")]
     InvalidRoutingTarget {
         /// The routed strip.
@@ -71,6 +74,21 @@ pub enum ModelError {
         /// Why the request was refused.
         reason: String,
     },
+    /// A looper plays the media item.
+    #[error("A looper uses this item. Clear its loop first.")]
+    UsedByLooper,
+    /// The song's loops belong to its last sequence.
+    #[error("A song with loops keeps at least one sequence.")]
+    LoopsNeedSequence,
+    /// The change reaches a locked track.
+    #[error("{name} is locked. Nothing was changed.")]
+    TrackLocked {
+        /// The track's name.
+        name: String,
+    },
+    /// A refusal in the words the user reads.
+    #[error("{0}")]
+    Refused(String),
     /// A filesystem error, formatted.
     #[error("i/o error: {0}")]
     Io(String),

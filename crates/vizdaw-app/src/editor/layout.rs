@@ -783,7 +783,9 @@ impl EditorLayout {
         };
         EditorLayout {
             detail: field(&obj, "detail", None),
-            last_kind: field(&obj, "lastKind", d.last_kind),
+            last_kind: Some(field(&obj, "lastKind", d.last_kind))
+                .filter(|k: &DetailEditorKind| k.is_remembered())
+                .unwrap_or(d.last_kind),
             block_rule: field(&obj, "blockRule", d.block_rule),
             light_mode: field(&obj, "lightMode", d.light_mode),
             snap: field(&obj, "snap", d.snap),

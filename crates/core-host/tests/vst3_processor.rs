@@ -405,6 +405,7 @@ fn the_transport_reaches_the_plug_in() {
         frame: 0,
         beats: 9.0,
         tempo_bpm: 90.0,
+        ..BlockInfo::default()
     };
     b.run(proc.as_mut(), 64, &[], &[], &t);
     b.run(proc.as_mut(), 32, &[], &[], &t);

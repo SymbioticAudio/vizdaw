@@ -362,7 +362,7 @@ fn importing_a_midi_file_onto_a_track_adds_its_notes() {
     assert!(!p.needs_yes, "{p:?}");
     assert_eq!(
         p.items[0].change,
-        "1 region → 2 regions, 4 notes → 6 notes, 1 controller point added (CC 1), 1 controller point added (pitch bend)"
+        "1 region → 2 regions, 4 notes → 6 notes, 1 controller point added (CC 1), 1 controller point added (pitch bend), region \"Inst 1 (Co-Producer)\" added at 2.1.0"
     );
     // Onto the composer's track: asks.
     assert!(preview(&s, import(&fx, fx.composers_midi, 0)).needs_yes);
@@ -634,4 +634,38 @@ fn co_producer_import_midi_makes_regions() {
             .iter()
             .all(|t| r.tick <= *t && *t < r.tick + r.duration)
     );
+}
+
+/// The notes a trimmed region hides are not moved, so none comes back.
+#[test]
+fn move_notes_leaves_hidden_notes_hidden() {
+    let _g = serial();
+    let (s, fx) = fixture();
+    let (seq, lane) = (fx.seq, fx.own_midi);
+    let region = events(&s, seq, lane, EventKindRow::MidiRegion)[0].clone();
+    // Only the first note (tick 100) is left.
+    run(
+        &s,
+        planned(
+            "region.trim",
+            vec![
+                int("event", region.id),
+                int("tick", 0),
+                int("length_ticks", Q),
+            ],
+        ),
+    );
+    let before = notes(&s, seq, lane);
+    let owned = before.iter().filter(|n| n.region == Some(region.id));
+    assert!(owned.count() > 1, "{before:?}");
+    run(&s, move_notes(seq, lane, 0, 16 * Q, 50));
+    let after = notes(&s, seq, lane);
+    for (b, a) in before.iter().zip(&after) {
+        let moved = if b.region == Some(region.id) && b.tick >= Q as i64 {
+            0
+        } else {
+            50
+        };
+        assert_eq!(a.tick, b.tick + moved, "{b:?}");
+    }
 }

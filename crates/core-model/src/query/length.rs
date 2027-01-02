@@ -3,7 +3,7 @@
 use crate::document::Document;
 use crate::error::Result;
 use crate::event::{Event, EventBody, LoopCount};
-use crate::ids::{EventId, SeqId};
+use crate::ids::{EventId, MediaId, SeqId};
 use crate::lane::{Lane, Take};
 use crate::sequence::{SeqLength, Sequence};
 use crate::time::Tick;
@@ -277,14 +277,7 @@ impl Lengths {
                 e.tick + reference_span(b, *length, *loop_count)
             }
             EventBody::AudioRegion { media, length, .. } => {
-                let rate = doc
-                    .media()
-                    .get(media)
-                    .map_or(48_000, |m| m.sample_rate.max(1));
-                let start = owner.tempo.tick_to_seconds(e.tick);
-                owner
-                    .tempo
-                    .seconds_to_tick(start + *length as f64 / f64::from(rate))
+                audio_end(doc, owner, e.tick, *media, *length)
             }
             EventBody::MidiRegion { .. } => {
                 // Its take decides where a fill loop stops.
@@ -300,6 +293,25 @@ impl Lengths {
             _ => e.tick,
         }
     }
+}
+
+/// Where `length` frames of `media` that start at `tick` end, in the tempo
+/// of `playing`.
+pub(crate) fn audio_end(
+    doc: &Document,
+    playing: &Sequence,
+    tick: Tick,
+    media: MediaId,
+    length: u64,
+) -> Tick {
+    let rate = doc
+        .media()
+        .get(&media)
+        .map_or(48_000, |m| m.sample_rate.max(1));
+    let start = playing.tempo.tick_to_seconds(tick);
+    playing
+        .tempo
+        .seconds_to_tick(start + length as f64 / f64::from(rate))
 }
 
 /// Where event `e` of sequence `seq` ends: a note after its duration, a

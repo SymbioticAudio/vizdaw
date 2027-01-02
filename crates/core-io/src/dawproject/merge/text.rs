@@ -8,16 +8,22 @@ use crate::report::ItemKind;
 
 // ---------------------------------------------------------------- Conflicts
 
-/// Conflicts: a track part changed on both sides; theirs became an
-/// alternate take. Detail [`conflict_take`].
+/// Conflicts: a track's notes or regions changed on both sides; theirs
+/// became an alternate take. Detail [`conflict_take`], and why when the
+/// track plays with a pattern ([`track_plays`]).
 pub const CONFLICT_TAKE: &str =
     "Tracks changed here and in the other DAW (the other DAW's version is an alternate take)";
+/// Conflicts: a track only theirs changed, which the merge does not edit
+/// (it plays its own loop or length, with play quantize or with a
+/// pattern); theirs became an alternate take. Detail as [`CONFLICT_TAKE`]'s.
+pub const THEIRS_TAKE: &str =
+    "Tracks the other DAW changed (the other DAW's version is an alternate take)";
 /// Conflicts: a setting changed on both sides; ours was kept. Detail
 /// [`conflict_setting`].
 pub const CONFLICT_SETTING: &str =
     "Settings changed here and in the other DAW (kept as they are here)";
 /// Conflicts: tracks theirs deleted that hold what the file cannot carry
-/// (Ruling 7). Detail: the track.
+/// (Ruling 7). Detail: the track, or [`patterns_stay`].
 pub const KEPT_EMPTY: &str =
     "Tracks the other DAW deleted that hold what the file cannot carry (kept, emptied)";
 /// Conflicts: parts theirs deleted that ours changed. Detail: the part.
@@ -31,18 +37,24 @@ pub const ADDED_BOTH: &str =
 
 /// Conflicts: changes the other DAW made that the merge does not apply
 /// (Task 6 fix rounds 1 and 2): an automation curve on a track that plays
-/// its own loop, its own length or with play quantize (the reason in the
-/// detail's part: "Track 'X': level automation (the track plays its own
-/// loop)"), an instrument swap, a plug-in state dropped, a curve on a
+/// its own loop, its own length, with play quantize or with a pattern (the
+/// reason in the detail's part: "Track 'X': level automation (the track
+/// plays its own loop)"), an instrument swap, a plug-in state dropped, a curve on a
 /// new track for a parameter its target track already automates in the
 /// file (detail [`doubled_curve`], as it is), a curve whose strip, send
 /// or plug-in this project does not hold (the reason in the detail's
 /// part, [`missing_target`]), a send's or plug-in's curve in a file
-/// matched without VizDAW's tags ([`CURVES_UNMATCHED`], as it is). Notes and regions
-/// on such a track go under [`CONFLICT_TAKE`] instead. Detail
+/// matched without VizDAW's tags ([`CURVES_UNMATCHED`], as it is), a change
+/// to a locked track ([`track_locked`]). Notes and regions on a track that
+/// plays its own loop or a pattern go under [`CONFLICT_TAKE`] instead, or
+/// under [`THEIRS_TAKE`] when only theirs changed the track. Detail
 /// [`conflict_setting`].
 pub const NOT_APPLIED: &str =
     "Changes the other DAW made that VizDAW does not apply (kept as they are here)";
+/// Conflicts: looped MIDI regions to write out ([`LOOPS_WRITTEN`]) with too
+/// many repeats for it. Detail: [`region_at`].
+pub const LOOPS_KEPT: &str =
+    "Looped regions with too many repeats to write out as notes (their loop stays as it is here)";
 
 // ---------------------------------------------------------------- Changed
 
@@ -59,11 +71,40 @@ pub const LOOPS_UNROLLED: &str = "Looped uses edited on some passes became notes
 /// Ruling 3), replaced by what they play (Task 6b fix round 1). Detail:
 /// "Track '<track>': use of '<sequence>'".
 pub const USES_AS_NOTES: &str = "Uses of a sequence turned into the notes they play";
+/// Changed: looped MIDI regions that could not go on looping: theirs
+/// changed only some of their repeats, or the merge moved the end of a loop
+/// until the next region. Detail: [`region_at`].
+pub const LOOPS_WRITTEN: &str =
+    "Looped regions whose repeats no longer play alike (the loop was written out as notes)";
+/// Changed: loops until the next region that play more repeats than before,
+/// on tracks whose notes theirs did not change. Detail: [`region_at`].
+pub const LOOPS_LONGER: &str =
+    "Looped regions that now repeat more often than before (they play on to the end of the song)";
+/// Changed: loops until the next region on locked tracks that play fewer
+/// repeats than before: a locked track takes no written-out notes. Detail:
+/// [`region_at`].
+pub const LOOPS_SHORTER: &str = "Looped regions on locked tracks that now repeat less often than before (they stop at the end of the song)";
+/// Changed: patterns that looped until the next region and would stop
+/// earlier. They have no notes to write out: they repeat as often as they
+/// did. Detail: [`region_at`].
+pub const PATTERNS_COUNTED: &str =
+    "Looped patterns that no longer follow the end of the song (they repeat as often as before)";
 /// Changed: the automation of sends ours kept to a bus the other DAW
 /// removed, removed with those sends (Task 7 case B re-review, N2).
 /// Detail: "Strip '<strip>': send to '<bus>'".
 pub const SEND_CURVES_GONE: &str =
     "Automation of sends to buses the other DAW removed (removed with the sends)";
+/// Changed: the strips of buses and tracks the other DAW deleted that held
+/// VizDAW's built-in effects, which the file does not hold, removed with
+/// their strips. Detail: "Strip '<strip>'", with " (track '<track>')" when
+/// its track has another name.
+pub const BUILTINS_GONE: &str =
+    "Strips the other DAW deleted that held built-in effects (removed with them)";
+/// Changed: ours' loops with an output of their own to a bus the other DAW
+/// removed, or routed back to their looper's channel. They play through that
+/// channel again. Detail: "Strip '<strip>': Loop <1 or 2> to '<bus>'".
+pub const LOOPS_BACK: &str =
+    "Loops whose bus the other DAW removed or routed into their channel (back on their channel)";
 
 // ---------------------------------------------------------------- Left out
 
@@ -109,18 +150,26 @@ pub const SEQUENCE_GONE: &str =
 
 /// Every report line above with the group it goes in, for the app's
 /// grouping and the tests.
-pub const LINES: [(&str, ItemKind); 18] = [
+pub const LINES: [(&str, ItemKind); 26] = [
     (CONFLICT_TAKE, ItemKind::Conflict),
+    (THEIRS_TAKE, ItemKind::Conflict),
     (CONFLICT_SETTING, ItemKind::Conflict),
     (KEPT_EMPTY, ItemKind::Conflict),
     (DELETED_THERE, ItemKind::Conflict),
     (DELETED_HERE, ItemKind::Conflict),
     (ADDED_BOTH, ItemKind::Conflict),
     (NOT_APPLIED, ItemKind::Conflict),
+    (LOOPS_KEPT, ItemKind::Conflict),
     (PRIVATE_COPIES, ItemKind::Changed),
     (LOOPS_UNROLLED, ItemKind::Changed),
     (USES_AS_NOTES, ItemKind::Changed),
+    (LOOPS_WRITTEN, ItemKind::Changed),
+    (LOOPS_LONGER, ItemKind::Changed),
+    (LOOPS_SHORTER, ItemKind::Changed),
+    (PATTERNS_COUNTED, ItemKind::Changed),
     (SEND_CURVES_GONE, ItemKind::Changed),
+    (BUILTINS_GONE, ItemKind::Changed),
+    (LOOPS_BACK, ItemKind::Changed),
     (VST_KEPT, ItemKind::LeftOut),
     (MERGED, ItemKind::Note),
     (BY_NAME, ItemKind::Note),
@@ -147,7 +196,27 @@ pub fn merged(exported_at: u64) -> String {
     MERGED.replace("<yyyy-mm-dd>", &utc_date(exported_at))
 }
 
-/// [`CONFLICT_TAKE`]'s detail: "<track>: take “<take>”".
+/// Why theirs' edits of a track are not applied to it: it plays a pattern,
+/// whose hits are not notes the project holds.
+pub const WITH_PATTERN: &str = "with a pattern";
+
+/// `what` and why the merge leaves the track alone: "<what> (the track
+/// plays <why>)".
+pub fn track_plays(what: &str, why: &str) -> String {
+    format!("{what} (the track plays {why})")
+}
+
+/// `what` of a take conflict that ours did not change ([`THEIRS_TAKE`]).
+pub fn there_only(what: &str) -> String {
+    format!("{what}, changed only in the other DAW")
+}
+
+/// [`KEPT_EMPTY`]'s detail for a track part that plays patterns, which stay.
+pub fn patterns_stay(what: &str) -> String {
+    format!("{what} (its patterns stay)")
+}
+
+/// [`CONFLICT_TAKE`]'s and [`THEIRS_TAKE`]'s detail: "<track>: take “<take>”".
 pub fn conflict_take(track: &str, take: &str) -> String {
     format!("{track}: take \u{201c}{take}\u{201d}")
 }
@@ -155,6 +224,15 @@ pub fn conflict_take(track: &str, take: &str) -> String {
 /// [`CONFLICT_SETTING`]'s detail: "<what>: here <ours>, there <theirs>".
 pub fn conflict_setting(what: &str, ours: &str, theirs: &str) -> String {
     format!("{what}: here {ours}, there {theirs}")
+}
+
+/// The looped regions' lines' detail: "Track 'Drums': region
+/// 'Beat' at bar 3", or "Track 'Drums': region at bar 3" without a name.
+pub fn region_at(track: &str, name: Option<&str>, bar: i32) -> String {
+    match name {
+        Some(n) => format!("Track '{track}': region '{n}' at bar {bar}"),
+        None => format!("Track '{track}': region at bar {bar}"),
+    }
 }
 
 /// [`NOT_APPLIED`]'s detail for a curve on a track the other DAW added
@@ -179,6 +257,21 @@ pub const CURVES_UNMATCHED: &str =
 /// automation (its send to 'Bus' is not in this project)".
 pub fn missing_target(part: &str) -> String {
     format!("its {part} is not in this project")
+}
+
+/// The reason in a [`NOT_APPLIED`] change's `what` when ours' track is
+/// locked: "Track 'Bass': notes (Bass is locked)".
+pub fn track_locked(name: &str) -> String {
+    format!("{name} is locked")
+}
+
+/// Why a merge is refused: the other DAW's edit goes into sequence `name`,
+/// where it would change a locked track.
+pub fn sequence_locked(name: &str) -> String {
+    format!(
+        "The other DAW changed \u{201c}{name}\u{201d}, which has a locked track. \
+         Unlock it and merge again."
+    )
 }
 
 /// `secs` since 1970 as a UTC date, `yyyy-mm-dd` (days to the civil

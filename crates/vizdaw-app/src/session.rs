@@ -3,6 +3,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::looper::LooperLive;
+use core_control::registry::ArgValue;
+use core_dsp::looper::Press;
 use vizdaw_ffi::SequenceTemplate;
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::automation::{
@@ -20,11 +23,13 @@ use vizdaw_ffi::edit::{EditCommand, MonitorModeRow, ViewFilterRow};
 use vizdaw_ffi::events::{AutomationTargetRow, LaneEvents, MarkerRow, SequenceInfo};
 use vizdaw_ffi::host::InputDeviceRow;
 use vizdaw_ffi::live::InputChannelsRow;
+use vizdaw_ffi::looper::{LooperRow, ToTrackReport};
 use vizdaw_ffi::mixer::{
     DestRow, LiveLoudnessRow, MidiMixRow, MixerLevels, MixerSnapshot, OutputPathRow, SendRow,
     SwatchRow,
 };
 use vizdaw_ffi::modify::{ModifyRow, ModifyTemplateRow};
+use vizdaw_ffi::pattern::{PatternHitRow, PatternReadRow, PatternRow};
 use vizdaw_ffi::record::{RecordSpecRow, RecordStateRow, RecoveredFileRow};
 use vizdaw_ffi::rescue::RescuedRecordingsRow;
 use vizdaw_ffi::selection::{SelectionRow, TickRange};
@@ -41,6 +46,7 @@ use vizdaw_ffi::surfaces::{
     SurfaceKindRow, SurfacePortsRow, SurfaceRow, SurfaceStateRow,
 };
 use vizdaw_ffi::synth::MeasureRow;
+use vizdaw_ffi::track_plays::TrackPlaysRow;
 use vizdaw_ffi::tracks::TrackKindRow;
 use vizdaw_ffi::{
     AafExportRequestRow, AafImportRequestRow, AafInfoRow, AudioSettingsRow, BounceCheckRow,
@@ -48,11 +54,13 @@ use vizdaw_ffi::{
     DawprojectExportRequestRow, DawprojectImportRequestRow, DawprojectInfoRow,
     DawprojectMergeRequestRow, ExternalEditRow, ExternalEditStateRow, ForDawCheckRow,
     ForDawRequestRow, ImportTargetRow, JobRow, MediaRow, MidiFileInfoRow, MidiImportRequestRow,
-    OpenOptions, ProjectFormatRow, ProjectInfoRow, RecoveryInfo, ReportRow, SmfExportRequestRow,
-    SnapshotRow, SongInfoRow, StemsImportRequestRow, StemsInfoRow,
+    OpenOptions, PresetDone, PresetFrom, PresetWork, ProjectFormatRow, ProjectInfoRow,
+    RecoveryInfo, ReportRow, SmfExportRequestRow, SnapshotRow, SongInfoRow, StemsImportRequestRow,
+    StemsInfoRow,
 };
 use vizdaw_ffi::{BuiltinSound, CatalogRowFfi, EditorResize, EditorSize};
 use vizdaw_ffi::{ClickRow, InputInfoRow, NoteInRow, OverviewRows};
+use vizdaw_ffi::{InPlaceCheckRow, InPlaceReportRow, InPlaceRequestRow};
 
 /// What a plugin timer tick brought (the core's `IdleUpdate`, the parts
 /// the app reads).
@@ -103,6 +111,8 @@ pub trait DocSession: Send + Sync {
     /// steps, and whether the slots changed.
     fn idle(&self) -> Result<IdleNews, VizError>;
     fn lanes(&self, seq: u64) -> Result<Vec<LaneRow>, VizError>;
+    /// Where every track plays (the mixer's hidden channels).
+    fn track_plays(&self) -> Result<Vec<TrackPlaysRow>, VizError>;
     fn new_track(
         &self,
         seq: u64,
@@ -172,6 +182,15 @@ pub trait DocSession: Send + Sync {
     fn loop_ghosts(&self, seq: u64, lane: u64, region: u64) -> Result<Vec<TickRange>, VizError>;
     /// One track's events, in time order (the arrangement's note sketch).
     fn lane_events(&self, seq: u64, lane: u64) -> Result<LaneEvents, VizError>;
+    /// The pattern of region `region`; `None` for an event without one.
+    fn pattern(&self, region: u64) -> Result<Option<PatternRow>, VizError>;
+    /// The hits of each pattern on the active take of a track, in the
+    /// sequence's ticks: the first pass of a loop only, muted rows too.
+    fn pattern_hits(&self, seq: u64, lane: u64) -> Result<Vec<PatternHitRow>, VizError>;
+    /// Whether any take of the song holds a pattern.
+    fn has_pattern(&self) -> bool;
+    /// `pattern.get`: the pattern of region `region` in words.
+    fn pattern_read(&self, region: u64) -> Result<PatternReadRow, VizError>;
     /// Sequence `seq`'s markers, in order.
     fn markers(&self, seq: u64) -> Result<Vec<MarkerRow>, VizError>;
     /// The destinations, with their return latency and MIDI mix.
@@ -541,6 +560,9 @@ pub trait DocSession: Send + Sync {
     /// Whether a Save made while recording saves again once the pass
     /// lands.
     fn saves_after_pass(&self) -> Result<bool, VizError>;
+    /// After a save, before the document closes: what its loopers recorded
+    /// is waited for and saved too. The error says which loop is not.
+    fn save_loops(&self) -> Result<(), VizError>;
     /// Don't Save on a recording song: the owed save is dropped.
     fn cancel_save_after_pass(&self) -> Result<(), VizError>;
     /// Why Save As would be refused before its panel opens, if it would.
@@ -551,9 +573,87 @@ pub trait DocSession: Send + Sync {
     /// Slot `slot`'s parameters with their values (empty while it is not
     /// running).
     fn params(&self, slot: u64) -> Result<Vec<ParamRow>, VizError>;
-    /// Slot `slot`'s factory presets and the one it holds now (a running
-    /// built-in; empty for any other).
+    /// The presets for slot `slot` and the one it shows. It reads no files:
+    /// the user's are those listed last.
     fn plugin_presets(&self, slot: u64) -> Result<vizdaw_ffi::PluginPresetsRow, VizError>;
+    /// Lists the user's presets for slot `slot` again.
+    ///
+    /// This and the four after it only begin. [`PresetWork::run`] reads or
+    /// writes the files, on the background executor, as it may take
+    /// seconds; [`DocSession::preset_finish`] then takes the result, on the
+    /// main thread.
+    fn preset_list(&self, slot: u64) -> Result<PresetWork, VizError>;
+    /// Loads a preset (see [`Session::preset_load`]).
+    fn preset_load(
+        &self,
+        slot: u64,
+        name: String,
+        from: Option<PresetFrom>,
+        mark: Option<String>,
+    ) -> Result<PresetWork, VizError>;
+    /// Saves the slot's sound as the user's preset `name`; `replace` is the
+    /// mark of the one to replace.
+    fn preset_save(
+        &self,
+        slot: u64,
+        name: String,
+        replace: Option<String>,
+    ) -> Result<PresetWork, VizError>;
+    /// Renames one of the user's presets.
+    fn preset_rename(
+        &self,
+        slot: u64,
+        name: String,
+        to: String,
+        mark: String,
+    ) -> Result<PresetWork, VizError>;
+    /// Moves one of the user's presets to the Trash.
+    fn preset_delete(&self, slot: u64, name: String, mark: String) -> Result<PresetWork, VizError>;
+    /// Begins preset command `id`, which names the preset (see
+    /// [`Session::preset_command`]).
+    fn preset_command(&self, id: &str, args: &[(String, ArgValue)])
+    -> Result<PresetWork, VizError>;
+    /// The folder of the user's presets for the plug-in in slot `slot`;
+    /// made if missing. Call it off the main thread.
+    fn presets_folder(&self, slot: u64) -> Result<String, VizError>;
+    /// Takes the result of preset work into the song. Ask for
+    /// [`DocSession::plugin_presets`] again after it, also after an error.
+    fn preset_finish(&self, done: PresetDone) -> Result<DocSnapshot, VizError>;
+    /// The looper in slot `slot`, as the song has it and as it sounds now;
+    /// none for any other plug-in.
+    fn looper(&self, _slot: u64) -> Option<(LooperRow, LooperLive)> {
+        None
+    }
+    /// A press on looper `slot`, made at `host_time_ns` on the host clock
+    /// (0: now).
+    fn looper_press(&self, slot: u64, press: Press, host_time_ns: u64) -> Result<(), VizError>;
+    /// Starts putting loop `loop_` (0 is Loop 1) of looper `slot` on a new
+    /// track, or with `split` on one for each layer (a `LoopToTrack` job).
+    /// The playhead counts as it was at `host_time_ns` (0: now).
+    fn looper_to_track(
+        &self,
+        slot: u64,
+        loop_: u8,
+        split: bool,
+        host_time_ns: u64,
+    ) -> Result<u64, VizError>;
+    /// What such a job made, once it is done.
+    fn looper_to_track_report(&self, job: u64) -> Result<Option<ToTrackReport>, VizError>;
+    /// What Bounce in Place would do with `r`, and whether it can run now.
+    fn bounce_in_place_check(&self, r: InPlaceRequestRow) -> Result<InPlaceCheckRow, VizError>;
+    /// Starts it (a `BounceInPlace` job). `without_missing` says yes to the
+    /// check's question.
+    fn bounce_in_place(&self, r: InPlaceRequestRow, without_missing: bool)
+    -> Result<u64, VizError>;
+    /// What such a job added, once it has landed.
+    fn bounce_in_place_report(&self, job: u64) -> Option<InPlaceReportRow>;
+    /// Runs looper command `id`, a change to the song, with every argument
+    /// given: one undo step, or part of the open edit.
+    fn looper_change(&self, id: &str, args: &[(String, ArgValue)])
+    -> Result<DocSnapshot, VizError>;
+    /// A bus named `name` with loop `loop_` (0 is Loop 1) of looper `slot`
+    /// sent to it, one undo step "New Bus".
+    fn new_bus_for_loop(&self, slot: u64, loop_: u8, name: &str) -> Result<DocSnapshot, VizError>;
     /// Opens slot `slot`'s editor in the view at address `parent` (an
     /// `NSView *` or an X11 window id, kept alive until `close_editor`
     /// succeeds) at window scale `scale`; its size in points. `Busy`
@@ -763,6 +863,52 @@ pub trait DocSession: Send + Sync {
 }
 
 impl DocSession for Session {
+    fn looper(&self, slot: u64) -> Option<(LooperRow, LooperLive)> {
+        let (row, view, peaks) = Session::looper(self, slot)?;
+        let live = LooperLive {
+            peaks,
+            ..view.into()
+        };
+        Some((row, live))
+    }
+    fn looper_press(&self, slot: u64, press: Press, host_time_ns: u64) -> Result<(), VizError> {
+        Session::looper_press(self, slot, press, host_time_ns)
+    }
+    fn looper_to_track(
+        &self,
+        slot: u64,
+        loop_: u8,
+        split: bool,
+        host_time_ns: u64,
+    ) -> Result<u64, VizError> {
+        Session::looper_to_track(self, slot, loop_, split, host_time_ns)
+    }
+    fn looper_to_track_report(&self, job: u64) -> Result<Option<ToTrackReport>, VizError> {
+        Session::looper_to_track_report(self, job)
+    }
+    fn bounce_in_place_check(&self, r: InPlaceRequestRow) -> Result<InPlaceCheckRow, VizError> {
+        Session::bounce_in_place_check(self, r)
+    }
+    fn bounce_in_place(
+        &self,
+        r: InPlaceRequestRow,
+        without_missing: bool,
+    ) -> Result<u64, VizError> {
+        Session::bounce_in_place(self, r, without_missing)
+    }
+    fn bounce_in_place_report(&self, job: u64) -> Option<InPlaceReportRow> {
+        Session::bounce_in_place_report(self, job)
+    }
+    fn looper_change(
+        &self,
+        id: &str,
+        args: &[(String, ArgValue)],
+    ) -> Result<DocSnapshot, VizError> {
+        Session::looper_change(self, id, args)
+    }
+    fn new_bus_for_loop(&self, slot: u64, loop_: u8, name: &str) -> Result<DocSnapshot, VizError> {
+        Session::new_bus_for_loop(self, slot, loop_, name.to_owned())
+    }
     fn path(&self) -> Result<Option<String>, VizError> {
         Session::path(self)
     }
@@ -816,6 +962,9 @@ impl DocSession for Session {
     }
     fn lanes(&self, seq: u64) -> Result<Vec<LaneRow>, VizError> {
         Session::lanes(self, seq)
+    }
+    fn track_plays(&self) -> Result<Vec<TrackPlaysRow>, VizError> {
+        Session::track_plays(self)
     }
     fn new_track(
         &self,
@@ -911,6 +1060,18 @@ impl DocSession for Session {
     }
     fn lane_events(&self, seq: u64, lane: u64) -> Result<LaneEvents, VizError> {
         Session::lane_events(self, seq, lane)
+    }
+    fn pattern(&self, region: u64) -> Result<Option<PatternRow>, VizError> {
+        Session::pattern(self, region)
+    }
+    fn pattern_hits(&self, seq: u64, lane: u64) -> Result<Vec<PatternHitRow>, VizError> {
+        Session::pattern_hits(self, seq, lane)
+    }
+    fn has_pattern(&self) -> bool {
+        Session::has_pattern(self)
+    }
+    fn pattern_read(&self, region: u64) -> Result<PatternReadRow, VizError> {
+        Session::pattern_read(self, region)
     }
     fn markers(&self, seq: u64) -> Result<Vec<MarkerRow>, VizError> {
         Session::sequence_info(self, seq).map(|i| i.markers)
@@ -1358,6 +1519,9 @@ impl DocSession for Session {
     fn saves_after_pass(&self) -> Result<bool, VizError> {
         Session::saves_after_pass(self)
     }
+    fn save_loops(&self) -> Result<(), VizError> {
+        Session::save_loops(self)
+    }
     fn cancel_save_after_pass(&self) -> Result<(), VizError> {
         Session::cancel_save_after_pass(self)
     }
@@ -1369,6 +1533,51 @@ impl DocSession for Session {
     }
     fn plugin_presets(&self, slot: u64) -> Result<vizdaw_ffi::PluginPresetsRow, VizError> {
         Session::plugin_presets(self, slot)
+    }
+    fn preset_list(&self, slot: u64) -> Result<PresetWork, VizError> {
+        Session::preset_list(self, slot)
+    }
+    fn preset_load(
+        &self,
+        slot: u64,
+        name: String,
+        from: Option<PresetFrom>,
+        mark: Option<String>,
+    ) -> Result<PresetWork, VizError> {
+        Session::preset_load(self, slot, name, from, mark)
+    }
+    fn preset_save(
+        &self,
+        slot: u64,
+        name: String,
+        replace: Option<String>,
+    ) -> Result<PresetWork, VizError> {
+        Session::preset_save(self, slot, name, replace)
+    }
+    fn preset_rename(
+        &self,
+        slot: u64,
+        name: String,
+        to: String,
+        mark: String,
+    ) -> Result<PresetWork, VizError> {
+        Session::preset_rename(self, slot, name, to, mark)
+    }
+    fn preset_delete(&self, slot: u64, name: String, mark: String) -> Result<PresetWork, VizError> {
+        Session::preset_delete(self, slot, name, mark)
+    }
+    fn preset_command(
+        &self,
+        id: &str,
+        args: &[(String, ArgValue)],
+    ) -> Result<PresetWork, VizError> {
+        Session::preset_command(self, id, args)
+    }
+    fn presets_folder(&self, slot: u64) -> Result<String, VizError> {
+        Session::presets_folder(self, slot)
+    }
+    fn preset_finish(&self, done: PresetDone) -> Result<DocSnapshot, VizError> {
+        Session::preset_finish(self, done)
     }
     fn open_editor(&self, slot: u64, parent: u64, scale: f64) -> Result<EditorSize, VizError> {
         Session::open_editor(self, slot, parent, scale)
@@ -1752,6 +1961,13 @@ pub trait CoreCalls: Send + Sync {
     fn install_multiq(&self, dest: Option<String>, replace: bool) -> Result<String, VizError> {
         vizdaw_ffi::bundled::install_multiq(dest, replace)
     }
+    /// The folder of all the user's plug-in presets; made if missing. Call
+    /// it off the UI thread. No fake may reach the user's own folder.
+    fn presets_folder(&self) -> Result<String, VizError> {
+        Err(VizError::Model {
+            message: "There is no presets folder here.".into(),
+        })
+    }
     /// The installed effects the EQ picker offers (the plug-in catalog's
     /// usable, enabled effects, Multi-Q's own CLAP left out). Reads the
     /// catalog: call it off the UI thread when it may be slow.
@@ -1849,6 +2065,9 @@ fn doc(s: Result<Arc<Session>, VizError>) -> Result<Arc<dyn DocSession>, VizErro
 }
 
 impl CoreCalls for LiveCore {
+    fn presets_folder(&self) -> Result<String, VizError> {
+        vizdaw_ffi::all_presets_folder()
+    }
     fn new_empty(&self) -> Result<Arc<dyn DocSession>, VizError> {
         doc(Session::new_empty())
     }

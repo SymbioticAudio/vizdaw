@@ -5,16 +5,20 @@ use core_engine::fixtures::Builder;
 use core_engine::graph::dsp::{mix_into, mix_into_ramp, scale, scale_ramp, strip_gains};
 use core_engine::graph::mixer::mixer_spec;
 use core_engine::graph::{
-    FeedSpec, Graph, GraphSpec, InputSpec, InsertInit, InsertSpec, InstrumentFeed, NodeSpec,
-    Runner, StripControlSpec, StripSpec, Tap, TestMode, TestNode, plan,
+    FeedKind, FeedSpec, Graph, GraphSpec, InputSpec, InsertInit, InsertSpec, InstrumentFeed,
+    NodeSpec, Runner, StripControlSpec, StripSpec, Tap, TestMode, TestNode, plan,
 };
 use core_engine::schedule::{AutoDest, StripParam, TargetIdx};
 use core_model::automation::{fader_db, fader_norm, pan_norm};
+use core_model::command::looper::{LoopChange, LooperCmd};
 use core_model::command::{Command, GroupCmd, MixerCmd};
 use core_model::document::Document;
 use core_model::groups::group_gains;
 use core_model::ids::{AnyId, PluginInstanceId, StripId, VcaId};
-use core_model::mixer::{AuxSend, PluginRef, PluginSlot, StripKind, Swatch, db_to_gain};
+use core_model::looper::LOOPER_ID;
+use core_model::mixer::{
+    AuxSend, Output, PluginFormat, PluginRef, PluginSlot, StripKind, Swatch, db_to_gain,
+};
 use core_model::mixer_rules::audible;
 
 fn zero(_: &PluginSlot) -> u32 {
@@ -226,7 +230,7 @@ fn noise_runner(reference: bool) -> Runner {
                     vec![FeedSpec {
                         to: 1,
                         input: 0,
-                        send: None,
+                        kind: FeedKind::Output,
                     }],
                 ),
                 ctl(M, 1, Vec::new()),
@@ -461,4 +465,149 @@ fn a_group_move_leaves_the_vca_out_of_the_members_faders() {
     let (l, r) = strip_gains(-3.0, 0.0, true);
     assert_eq!(g2.gains(node(&strips2, a)), Some((l, r, true)));
     assert_eq!(g2.heard_value(fader(bus_b)), Some(fader_norm(-3.0)));
+}
+
+/// The gain of a loop's edge, as written in the design: −3 dB, a channel's at
+/// 0 dB and centred.
+const LOOP: f32 = 0.70710677;
+
+/// `routed` with a looper on the synth, whose loops go to `outputs`.
+fn looped(outputs: impl Fn(StripId, StripId) -> [Option<Output>; 2]) -> (Builder, [StripId; 4]) {
+    let (mut b, synth, a, bus_b, master) = routed();
+    let plugin = PluginRef {
+        format: PluginFormat::Builtin,
+        id: LOOPER_ID.into(),
+        name: "Looper".into(),
+        vendor: "VizDAW".into(),
+        version: "1".into(),
+    };
+    let slot = b.insert(synth, plugin).unwrap();
+    for (loop_, output) in (0..).zip(outputs(a, bus_b)) {
+        b.run(Command::Looper(LooperCmd::Set {
+            slot,
+            loop_,
+            change: LoopChange::Output(output),
+        }))
+        .unwrap();
+    }
+    (b, [synth, a, bus_b, master])
+}
+
+/// Mute, solo and a VCA's mute silence a routed loop under automation, and
+/// what comes back has the level it had.
+#[test]
+fn an_automated_mute_leaves_a_loops_level() {
+    let (mut b, [synth, a, bus_b, master]) = looped(|_, b| [Some(Output::Bus(b)), None]);
+    let other = b.bus("Other").unwrap();
+    let (mut g, strips) = built(b.doc());
+    let n = |s| node(&strips, s);
+    assert_eq!(g.edge_gains(n(bus_b)), vec![LOOP]);
+    for (strip, p, off, on) in [
+        (synth, StripParam::Mute, 1.0, 0.0),
+        (other, StripParam::Solo, 1.0, 0.0),
+    ] {
+        g.automate_strip(strip, p, off);
+        g.commit_controls(false);
+        assert_eq!(g.edge_gains(n(bus_b)), vec![0.0], "{p:?}");
+        assert_eq!(g.edge_gains(n(a)), vec![0.0], "{p:?}: the send");
+        g.automate_strip(strip, p, on);
+        g.commit_controls(false);
+        assert_eq!(g.edge_gains(n(bus_b)), vec![LOOP], "{p:?}");
+        assert_eq!(g.edge_gains(n(a)), vec![1.0], "{p:?}: the send");
+        assert!(g.edge_gains(n(master)).iter().all(|x| *x == 1.0));
+    }
+    // Soloed, its bus keeps it.
+    g.automate_strip(bus_b, StripParam::Solo, 1.0);
+    g.commit_controls(false);
+    assert_eq!(g.edge_gains(n(bus_b)), vec![LOOP]);
+
+    // A VCA's mute is not automated; a commit of another control hears it.
+    let v = vca(&mut b, vec![synth], 0.0);
+    for (mute, want) in [(true, 0.0), (false, LOOP)] {
+        b.run(Command::Groups(GroupCmd::SetVcaMute { vca: v, mute }))
+            .unwrap();
+        let (mut g, strips) = built(b.doc());
+        g.automate_strip(synth, StripParam::Pan, pan_norm(0.0));
+        g.commit_controls(false);
+        assert_eq!(g.edge_gains(node(&strips, bus_b)), vec![want], "{mute}");
+    }
+}
+
+#[test]
+fn an_automated_fader_leaves_a_loop_alone() {
+    let (mut b, [synth, a, bus_b, _]) = looped(|_, b| [None, Some(Output::Bus(b))]);
+    let v = vca(&mut b, vec![synth], 0.0);
+    let (mut g, strips) = built(b.doc());
+    let n = |s| node(&strips, s);
+    g.automate_strip(synth, StripParam::Fader, fader_norm(-20.0));
+    g.automate_strip(synth, StripParam::Pan, pan_norm(-1.0));
+    g.automate_send(synth, 0, fader_norm(-12.0));
+    g.automate_vca(v, fader_norm(-6.0));
+    g.commit_controls(true);
+    assert_eq!(g.edge_gains(n(bus_b)), vec![LOOP]);
+    // They were heard where they belong.
+    assert_eq!(
+        g.edge_gains(n(a)),
+        vec![db_to_gain(fader_db(fader_norm(-12.0))) as f32]
+    );
+    assert!(g.gains(n(synth)).unwrap().0 < 0.1);
+}
+
+/// Both loops and the main output of a channel in one bus: a commit gives
+/// each its own gain, in this graph and in the one that replaces it.
+#[test]
+fn a_loop_and_the_main_output_into_one_bus_keep_their_own_gains() {
+    let (mut b, [synth, _, bus_b, _]) = looped(|_, b| [Some(Output::Bus(b)); 2]);
+    b.mixer(MixerCmd::SetOutput {
+        strip: synth,
+        output: Output::Bus(bus_b),
+    })
+    .unwrap();
+    let (g, strips) = built(b.doc());
+    let bn = node(&strips, bus_b);
+    let all = vec![1.0, LOOP, LOOP];
+    let mut r = Runner::serial(g);
+    assert_eq!(r.graph_mut().edge_gains(bn), all);
+    r.graph_mut()
+        .automate_strip(synth, StripParam::Fader, fader_norm(-12.0));
+    r.graph_mut().commit_controls(false);
+    assert_eq!(r.graph_mut().edge_gains(bn), all);
+    // The new graph takes the fader over, and commits it.
+    r.replace_graph(built(b.doc()).0);
+    assert_eq!(r.graph_mut().edge_gains(bn), all);
+    r.graph_mut().automate_strip(synth, StripParam::Mute, 1.0);
+    r.graph_mut().commit_controls(false);
+    assert_eq!(r.graph_mut().edge_gains(bn), vec![0.0; 3]);
+    r.replace_graph(built(b.doc()).0);
+    assert_eq!(r.graph_mut().edge_gains(bn), vec![0.0; 3]);
+    r.graph_mut().automate_strip(synth, StripParam::Mute, 0.0);
+    r.graph_mut().commit_controls(false);
+    assert_eq!(r.graph_mut().edge_gains(bn), all);
+}
+
+/// Where a channel's mute acts is asked of its main output, never of a loop,
+/// in whatever order the two are given.
+#[test]
+fn a_loop_does_not_say_where_the_channels_mute_acts() {
+    let (mut b, [synth, a, bus_b, _]) = looped(|_, _| [Some(Output::Master), None]);
+    b.mixer(MixerCmd::SetOutput {
+        strip: synth,
+        output: Output::Bus(bus_b),
+    })
+    .unwrap();
+    // Late to master, by the plug-in on A; B is fed at once.
+    let late = b.insert(a, PluginRef::from_legacy("clap:late")).unwrap();
+    let mut latency = |s: &PluginSlot| if s.id == late { 480 } else { 0 };
+    let feeds = [InstrumentFeed::builtin(TargetIdx(0), 0)];
+    let mut mg = mixer_spec(b.doc(), &feeds, &mut latency);
+    let p = plan(&mg.spec, 96_000).unwrap();
+    for _ in 0..2 {
+        let mut g = Graph::build(&mg.spec, &p, 512, |_, _| InsertInit::Placeholder);
+        g.set_controls(&mg.controls, &mg.vcas);
+        assert_eq!(p.t_in[node(&mg.strips, bus_b)], 0);
+        assert_eq!(p.t_in[mg.spec.master], 480);
+        assert_eq!(g.feed_arrival(synth, None), 0);
+        assert_eq!(g.feed_arrival(synth, Some(0)), 0);
+        mg.controls.iter_mut().for_each(|c| c.feeds.reverse());
+    }
 }

@@ -4,6 +4,7 @@ pub mod audio;
 pub mod automation;
 pub mod compile;
 mod mpe;
+pub mod play_only;
 pub mod targets;
 pub mod tempo;
 
@@ -12,6 +13,7 @@ pub use automation::{
     AutoDest, AutoLane, AutoPoint, Automation, MAX_AUTO_LANES, MIN_RUN, StripParam,
 };
 pub use compile::{CompileOptions, CompileReport, Unroutable, compile};
+pub use play_only::PlayOnly;
 pub use targets::{BuiltinRoute, MAX_TARGETS, TargetIdx, TargetKind, TargetTable};
 pub use tempo::TempoTable;
 
@@ -59,8 +61,9 @@ pub struct FxLane {
     pub mpe: Option<core_model::mpe::MpeConfig>,
     /// The lane is muted or soloed out: the chain outputs nothing.
     pub silent: bool,
-    /// The destination is a muted external strip: the chain's note-ons
-    /// and note-offs are dropped, its controllers still play (plan 5g-1b).
+    /// The destination is a muted external strip, or [`PlayOnly`] leaves
+    /// the lane out: the chain's note-ons and note-offs are dropped, its
+    /// controllers still play (plan 5g-1b).
     pub mute_notes: bool,
     /// Frame-sorted events (none when `silent`).
     pub events: Box<[(u64, crate::input_fx::LiveMsg)]>,

@@ -77,6 +77,8 @@ struct NoteDraw {
     x1: f32,
     line: Vec<(f32, f32)>,
     selected: bool,
+    /// Hidden by its region's edge: drawn faint.
+    hidden: bool,
 }
 
 /// One frame of the pane, laid out in pane points.
@@ -110,6 +112,7 @@ fn prepare(state: &ExpressionState, axis: &TimeAxis, width: f32, height: f32) ->
                 x1: SIDE + axis.x(n.tick + n.duration),
                 line,
                 selected: state.selected.contains(&n.id),
+                hidden: n.hidden,
             }
         })
         .collect();
@@ -147,9 +150,10 @@ impl Prepared {
                 }
                 let colour = colors::swatch(self.colour);
                 for n in &self.notes {
+                    let faint = if n.hidden { colors::MUTED_ALPHA } else { 1. };
                     window.paint_quad(fill(
                         canvas_rect(o, n.x0, 0., (n.x1 - n.x0).max(1.), h),
-                        with_alpha(colour, SHADE_ALPHA),
+                        with_alpha(colour, SHADE_ALPHA * faint),
                     ));
                     let (ink, width) = if n.selected {
                         (colors::selected_ink(), 2.5)
@@ -166,7 +170,7 @@ impl Prepared {
                         }
                     }
                     if let Ok(path) = p.build() {
-                        window.paint_path(path, rgb(ink));
+                        window.paint_path(path, with_alpha(ink, faint));
                     }
                 }
             });

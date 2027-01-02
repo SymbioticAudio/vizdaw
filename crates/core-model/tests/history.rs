@@ -5,6 +5,7 @@ use core_model::document::{DestKind, Document};
 use core_model::event::{EventBody, EventSpec};
 use core_model::history::History;
 use core_model::ids::{EventId, LaneId, PluginInstanceId, SeqId};
+use core_model::mixer::ParamId;
 use core_model::modify::{Modify, Transpose};
 use core_model::rule::{Rule, SelectMode};
 use core_model::selection::{Selection, ViewFilter};
@@ -128,6 +129,13 @@ fn set_state(bytes: Vec<u8>) -> Command {
     })
 }
 
+fn set_param(value: f64) -> Command {
+    Command::Mixer(MixerCmd::SetPluginParams {
+        slot: PluginInstanceId(0),
+        params: vec![(ParamId(1), value)],
+    })
+}
+
 fn blob(fill: u8, len: usize) -> Vec<u8> {
     vec![fill; len]
 }
@@ -162,6 +170,93 @@ fn shared_blobs_count_once() {
         h.execute(&new_seq(&format!("s{i}")), &f()).unwrap();
     }
     assert_eq!(h.undo_depth(), base + 10);
+}
+
+/// What a plug-in changed without a step goes also into the version undo of
+/// the open group goes back to; the budget counts the bytes once.
+#[test]
+fn a_state_goes_into_the_version_before_an_open_group() {
+    let pad = PluginInstanceId(0);
+    let keep = std::collections::BTreeMap::from([(ParamId(1), 0.25)]);
+    let slot = |h: &History| {
+        let s = h.doc().plugin_slot(pad).unwrap();
+        let bytes = s.state.and_then(|id| h.doc().state_blob(id)).unwrap()[0];
+        let params: Vec<(u64, f64)> = s.params.iter().map(|(p, v)| (p.0, *v)).collect();
+        (bytes, params)
+    };
+    let mut h = plugin_hist();
+    h.execute(&set_state(blob(1, 400 * 1024)), &f()).unwrap();
+    h.execute(&new_seq("before"), &f()).unwrap();
+    let depth = h.undo_depth();
+    h.begin_group().unwrap();
+    h.execute(&new_seq("one"), &f()).unwrap();
+    h.execute(&new_seq("two"), &f()).unwrap();
+    // A drag that is rolled back, with the plug-in's knob in it.
+    h.begin("Drag").unwrap();
+    h.execute(&set_param(0.9), &f()).unwrap();
+    assert!(h.capture_state(pad, b"no").is_err());
+    h.abort().unwrap();
+    h.capture_state_keeping(pad, &blob(2, 400 * 1024), &keep)
+        .unwrap();
+    assert_eq!(h.undo_depth(), depth + 2, "no step");
+    // Stored again, as a save after it does.
+    h.capture_state_keeping(pad, &blob(3, 400 * 1024), &keep)
+        .unwrap();
+    h.end_group("Record").unwrap();
+    // 400 KiB of each state: all fits in 1 MiB, so no step was dropped.
+    assert_eq!(h.undo_depth(), depth + 1);
+    let new = (3, vec![(1, 0.25)]);
+    assert_eq!(slot(&h), new);
+    h.undo().unwrap();
+    assert_eq!(slot(&h), new);
+    h.undo().unwrap();
+    assert_eq!(slot(&h), (1, vec![]), "older versions keep theirs");
+    h.redo().unwrap();
+    assert_eq!(slot(&h), new);
+}
+
+/// Its own settings stay in that version when a step of the group changed
+/// them, and when the group has no step yet the present one is that version.
+#[test]
+fn a_version_before_a_group_keeps_settings_a_step_changed() {
+    let pad = PluginInstanceId(0);
+    let state = |h: &History| {
+        let s = h.doc().plugin_slot(pad).unwrap();
+        s.state.and_then(|id| h.doc().state_blob(id)).unwrap()[0]
+    };
+    for step in [set_param(0.9), set_state(vec![9])] {
+        let mut h = plugin_hist();
+        h.execute(&set_state(vec![1]), &f()).unwrap();
+        h.begin_group().unwrap();
+        h.capture_state(pad, &[2]).unwrap();
+        h.execute(&step, &f()).unwrap();
+        h.capture_state(pad, &[3]).unwrap();
+        h.capture_state(pad, &[4]).unwrap();
+        h.end_group("Record").unwrap();
+        assert_eq!(state(&h), 4);
+        h.undo().unwrap();
+        assert_eq!(state(&h), 2);
+    }
+}
+
+/// A plug-in the version before the group does not have.
+#[test]
+fn a_plugin_added_in_the_group_is_not_in_the_version_before_it() {
+    let mut h = History::new(Document::new());
+    h.begin_group().unwrap();
+    h.execute(
+        &Command::Routing(RoutingCmd::AddDestination {
+            name: "Pad".into(),
+            kind: DestKind::plugin("au:pad"),
+            default_patch: None,
+        }),
+        &f(),
+    )
+    .unwrap();
+    h.capture_state(PluginInstanceId(0), b"new").unwrap();
+    h.end_group("Record").unwrap();
+    h.undo().unwrap();
+    assert_eq!(h.doc(), &Document::new());
 }
 
 #[test]

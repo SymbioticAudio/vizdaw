@@ -21,6 +21,7 @@ use crate::arrangement::bar_at;
 use crate::audition::AuditionNote;
 use crate::document::DocumentModel;
 use crate::editor::{DetailEditorKind, DetailSlot, EditorTarget, SlotStates, Tool};
+use crate::pattern_hits::LanePatterns;
 use crate::piano_roll::{AuditionRequest, Pencil};
 
 /// A request that the roll showing `target` scroll to `tick`; a new
@@ -39,6 +40,7 @@ pub struct LaneNotes {
     pub lane: LaneRef,
     notes: Arc<[EventRow]>,
     longest: i64,
+    patterns: Arc<LanePatterns>,
 }
 
 impl LaneNotes {
@@ -53,7 +55,17 @@ impl LaneNotes {
             lane,
             notes,
             longest,
+            patterns: Arc::default(),
         }
+    }
+
+    /// With what the track's patterns play: shown, never among the notes.
+    pub fn with_patterns(self, patterns: Arc<LanePatterns>) -> Self {
+        LaneNotes { patterns, ..self }
+    }
+
+    pub fn patterns(&self) -> &LanePatterns {
+        &self.patterns
     }
 
     pub fn notes(&self) -> &Arc<[EventRow]> {
@@ -231,8 +243,9 @@ impl DocumentModel {
         let extra = key.lanes.as_deref();
         let wanted = |row: &LaneRow| match (key.target.lane(), extra) {
             (Some(lane), _) => row.id == lane || extra.is_some_and(|e| e.contains(&row.id)),
+            // Named in the Tracks menu: a hidden track shows on purpose.
             (None, Some(exact)) => exact.contains(&row.id),
-            (None, None) => shown_by_default(row),
+            (None, None) => !row.hidden && shown_by_default(row),
         };
         let rows = self.lane_rows_read(seq);
         let mut fresh = rows.fresh;
@@ -242,8 +255,10 @@ impl DocumentModel {
             .filter(|r| wanted(r))
             .map(|r| {
                 let events = self.lane_events_read(seq, r.id);
-                fresh &= events.fresh;
+                let (patterns, read) = self.lane_patterns_read(seq, r.id);
+                fresh &= events.fresh && read;
                 LaneNotes::new(LaneRef { seq, lane: r.id }, notes_of(&events.rows))
+                    .with_patterns(patterns)
             })
             .collect();
         (built, fresh)
@@ -608,8 +623,8 @@ impl DocumentModel {
     }
 
     /// Select All in `slot`'s Piano Roll: every note of its shown tracks
-    /// in its scope (a block's or a region's ticks). Whether there was
-    /// anything to select.
+    /// in its scope (a block's or a region's ticks) that no region hides.
+    /// Whether there was anything to select.
     pub fn roll_select_all_in(&mut self, slot: DetailSlot) -> bool {
         let mut s = SelectionRow {
             time_range: None,
@@ -620,8 +635,12 @@ impl DocumentModel {
         let inside = |tick: i64| scope.is_none_or(|r| r.start <= tick && tick < r.end);
         for l in self.roll_lane_notes_in(slot).iter() {
             let before = s.events.len();
-            s.events
-                .extend(l.notes.iter().filter(|n| inside(n.tick)).map(|n| n.id));
+            s.events.extend(
+                l.notes
+                    .iter()
+                    .filter(|n| !n.hidden && inside(n.tick))
+                    .map(|n| n.id),
+            );
             if s.events.len() > before {
                 s.lanes.push(l.lane);
             }

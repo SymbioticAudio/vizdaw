@@ -133,6 +133,7 @@ fn rig_with(facts: F) -> Rig {
     f.set_pending(Ok(PreviewRow {
         token: token(),
         needs_yes: true,
+        always_asks: false,
         items: items(),
     }));
     f.clear_calls();
@@ -567,6 +568,7 @@ fn the_sheet_says_who_asks() {
     many.f.set_pending(Ok(PreviewRow {
         token: token(),
         needs_yes: true,
+        always_asks: false,
         items: (1..=45)
             .map(|n| ChangeItemRow {
                 thing: format!("Track {n}"),
@@ -603,6 +605,7 @@ fn no_sheet_without_a_waiting_yes() {
     rig.f.set_pending(Ok(PreviewRow {
         token: token(),
         needs_yes: false,
+        always_asks: false,
         items: vec![],
     }));
     assert_eq!(
@@ -633,6 +636,7 @@ fn no_sheet_without_a_waiting_yes() {
     rig.f.set_pending(Ok(PreviewRow {
         token: token(),
         needs_yes: true,
+        always_asks: false,
         items: items(),
     }));
     assert!(is_wait(&rig.apply(mcp(), Some("Helper Chat"))));
@@ -1074,6 +1078,7 @@ fn second_doc(rig: &mut Rig) -> (DocId, Arc<FakeSession>) {
     g.set_pending(Ok(PreviewRow {
         token: token(),
         needs_yes: true,
+        always_asks: false,
         items: items(),
     }));
     let opened = g.clone();
@@ -1230,5 +1235,117 @@ fn a_press_from_a_replaced_sheet_answers_nothing() {
     match respond_to(&mut rig.co, id, &new_token, allow, doc) {
         Respond::Apply(w) => assert_eq!(w.token, new_token),
         other => panic!("not applied: {other:?}"),
+    }
+}
+
+/// Hide and Lock Tracks, Task 7: a standing approval never answers for an
+/// unlock, alone or among other changes; the sheet asks.
+#[test]
+fn a_standing_approval_never_unlocks_a_track() {
+    let mut rig = rig();
+    rig.store(known_approval(NOW_SECS));
+    let row = |change: &str, composers_work| ChangeItemRow {
+        thing: "Track 1, Groove".into(),
+        change: change.into(),
+        composers_work,
+    };
+    let standing = Approve::Run(CoProducerApproval::Standing);
+    // The preview's flag decides, whatever the words say.
+    for (items, asks) in [
+        (vec![row("locked", true)], false),
+        (vec![row("unlocked", true)], true),
+        (vec![row("changed, though it is locked", true)], true),
+        (vec![row("renamed to \"a, unlocked, b\"", true)], false),
+    ] {
+        rig.f.set_pending(Ok(PreviewRow {
+            token: token(),
+            needs_yes: true,
+            always_asks: asks,
+            items: items.clone(),
+        }));
+        let r = rig.apply(mcp(), Some("Helper Chat"));
+        if asks {
+            assert!(is_wait(&r), "{items:?}: {r:?}");
+            assert!(rig.sheet().is_some());
+            rig.answer(ApprovalAnswer::Deny);
+        } else {
+            assert_eq!(r.unwrap(), standing, "{items:?}");
+        }
+    }
+}
+
+/// The sheet shows 40 lines: an unlock is among them, whatever else the
+/// request does before it.
+#[test]
+fn the_sheet_shows_every_unlock_of_a_long_list() {
+    use vizdaw_app::co_producer::approval::PendingApproval;
+    use vizdaw_ffi::co_producer_fixture::{flag, int};
+    let s = vizdaw_ffi::Session::new_empty().unwrap();
+    let seq = s.snapshot().unwrap().sequences[0].id;
+    for _ in 0..4 {
+        s.new_track(seq, vizdaw_ffi::TrackKindRow::Midi, None)
+            .unwrap();
+    }
+    let lanes: Vec<u64> = s.lanes(seq).unwrap().iter().map(|l| l.id).collect();
+    let set = |lane: u64, name: &str, on: bool| PlannedRow {
+        id: "track.set_flags".into(),
+        args: vec![int("seq", seq), int("lane", lane), flag(name, on)],
+    };
+    for lane in &lanes[..3] {
+        let lock = set(*lane, "locked", true);
+        s.run_translated(lock.id, lock.args).unwrap();
+    }
+    let mut plan: Vec<PlannedRow> = (0..24).map(|i| set(lanes[3], "solo", i % 2 == 0)).collect();
+    plan.extend(lanes[..3].iter().map(|l| set(*l, "locked", false)));
+    let p = s.co_producer_preview(plan).unwrap();
+    assert!(p.items.len() > 40, "{}", p.items.len());
+    let pending = PendingApproval {
+        doc: rig().id,
+        identity: ClientIdentity::Unknown,
+        label: None,
+        items: p.items,
+    };
+    let lines = ApprovalSheetModel::new(pending, "Song".into(), token()).lines();
+    assert_eq!(lines.len(), 41);
+    for (i, line) in lines[..3].iter().enumerate() {
+        assert!(line.starts_with(&format!("Track {}, ", i + 1)), "{lines:?}");
+        assert!(line.ends_with(": unlocked"), "{lines:?}");
+    }
+}
+
+/// Undo cannot bring a preset's file back, and it serves every song: a
+/// standing approval does not answer for a rename or a delete.
+#[test]
+fn a_preset_file_is_asked_about_every_time() {
+    let mut rig = rig();
+    rig.store(known_approval(NOW_SECS));
+    let row = |id: &str| PlannedRow {
+        id: id.into(),
+        args: Vec::new(),
+    };
+    let mut ask = |plan: Vec<PlannedRow>| {
+        let doc = rig.docs.document_mut(rig.id).unwrap();
+        let r = approve(
+            &mut rig.co,
+            doc,
+            rig.id,
+            token(),
+            plan,
+            STAMP.into(),
+            Some("Helper Chat"),
+            mcp().as_ref(),
+        );
+        let asked = rig.sheet().is_some();
+        if asked {
+            rig.answer(ApprovalAnswer::Deny);
+        }
+        (r.unwrap(), asked)
+    };
+    let standing = Approve::Run(CoProducerApproval::Standing);
+    assert_eq!(ask(vec![row("mixer.load_preset")]), (standing, false));
+    for file in ["mixer.rename_preset", "mixer.delete_preset"] {
+        assert_eq!(ask(vec![row(file)]), (Approve::Wait, true), "{file}");
+        let among = vec![row("mixer.set_strip"), row(file)];
+        assert_eq!(ask(among), (Approve::Wait, true), "{file}");
     }
 }

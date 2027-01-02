@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use core_control::bindings::Keymap;
+use core_control::registry::InSong;
 use core_control::{ControlError, ErrorCode};
 use gpui::{
     AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable,
@@ -66,6 +67,8 @@ pub struct ShortcutsWindow {
     filter: String,
     /// The keymap the groups were made with.
     keymap: Keymap,
+    /// What the open songs hold, whose commands then show.
+    in_song: InSong,
     /// The commands shown, by menu.
     groups: Vec<ShortcutGroup>,
     /// The selected line's command.
@@ -89,9 +92,11 @@ impl ShortcutsWindow {
         let subscriptions = vec![
             // A key changed in Settings › Keys or a keys file: rebuild.
             cx.observe(&app, |this: &mut Self, app, cx| {
-                let keys = app.read(cx).keys.keymap();
-                if *keys != this.keymap {
+                let app = app.read(cx);
+                let (keys, in_song) = (app.keys.keymap(), app.store.in_song());
+                if *keys != this.keymap || in_song != this.in_song {
                     this.keymap = keys.clone();
+                    this.in_song = in_song;
                     this.rebuild();
                     cx.notify();
                 }
@@ -107,12 +112,14 @@ impl ShortcutsWindow {
             }),
         ];
         let keymap = app.read(cx).keys.keymap().clone();
+        let in_song = app.read(cx).store.in_song();
         let mut view = ShortcutsWindow {
             search,
             registry: SharedRegistry::default(),
             focus,
             filter: String::new(),
             keymap,
+            in_song,
             groups: vec![],
             selected: None,
             status: None,
@@ -150,6 +157,7 @@ impl ShortcutsWindow {
             keymap.table(),
             |id| menus::key_text(id, keymap, mac),
             &self.filter,
+            self.in_song,
         );
     }
 
@@ -501,7 +509,9 @@ pub fn file_url(path: &Path) -> String {
 pub fn print_shortcuts(cx: &mut App) -> Result<(), ControlError> {
     let keymap = AppState::global(cx).read(cx).keys.keymap().clone();
     let mac = cfg!(target_os = "macos");
-    let groups = shortcuts::groups(keymap.table(), |id| menus::key_text(id, &keymap, mac), "");
+    let in_song = AppState::global(cx).read(cx).store.in_song();
+    let keys = |id: &str| menus::key_text(id, &keymap, mac);
+    let groups = shortcuts::groups(keymap.table(), keys, "", in_song);
     let html = shortcuts::cheat_sheet_html(&groups, env!("CARGO_PKG_VERSION"));
     let dir = cx
         .try_global::<PrintDir>()

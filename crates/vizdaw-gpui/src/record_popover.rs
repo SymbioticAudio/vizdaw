@@ -20,7 +20,7 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AppContext, Bounds, Context, Div, Entity, FocusHandle, Focusable,
+    AnyElement, App, AppContext, Bounds, Context, Div, Entity, FocusHandle, Focusable,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
     StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div, px, rgb,
 };
@@ -218,17 +218,21 @@ impl DocumentWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        // An editor window has no bar, so no popover of its own: it never
-        // closes the document window's.
-        if self.kind().torn().is_some() {
-            return false;
-        }
-        let host = self.popover_host();
-        let open = self.read_model(cx, |d| d.record().shows_popover_in(host)) == Some(true);
+        let open = self.record_popover_open(cx);
         if open {
             self.close_record_popover(window, cx);
         }
         open
+    }
+
+    /// Whether the popover is open here. An editor window has no bar, so
+    /// none of its own: it never closes the document window's.
+    pub(crate) fn record_popover_open(&self, cx: &App) -> bool {
+        if self.kind().torn().is_some() {
+            return false;
+        }
+        let host = self.popover_host();
+        self.read_model(cx, |d| d.record().shows_popover_in(host)) == Some(true)
     }
 
     /// A press at `at` outside the popover: it closes, unless the press

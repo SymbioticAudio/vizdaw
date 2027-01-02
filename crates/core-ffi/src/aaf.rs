@@ -243,7 +243,8 @@ pub(crate) fn folder_name(doc: &Document, seq: u64) -> Result<String, VizError> 
 
 /// The export's dry run: its report, nothing written.
 pub(crate) fn check(doc: &Document, opts: &AafOptions) -> Result<ReportRow, VizError> {
-    let r = ax::check(doc, opts).map_err(io_error)?;
+    let mut r = ax::check(doc, opts).map_err(io_error)?;
+    crate::loops_out::not_in_file(doc, &mut r);
     Ok(report_row(&r, "Exported"))
 }
 
@@ -452,7 +453,9 @@ fn export_body(
     }
     // 6. Into place.
     let dest = pending.commit().map_err(io_stop)?;
-    Ok((x.report, dest))
+    let mut report = x.report;
+    crate::loops_out::not_in_file(&job.doc, &mut report);
+    Ok((report, dest))
 }
 
 /// The export job: every step inside `catch_unwind`.

@@ -37,6 +37,8 @@ The Audio menu works on the selected audio regions. It also opens the Audio Edit
 
 [[cmd:region.set_fade_shape]] changes a fade's shape and keeps its length. It is the right-click menu's choice as a command.
 
+To put a region's sound with the track's effects in a new file, right-click it and choose **Bounce in Place**. See [Bounce in Place](bounce-in-place.md).
+
 ## Edit in another program
 
 [[cmd:region.open_external]] opens the region's audio in your sample editor.

@@ -13,8 +13,9 @@
 //! off. A looped use's passes must all have the same edit; otherwise, or
 //! when an edit cannot be written into the sequence so that it plays the
 //! same (a nested use, an inner track with its own loop, length or play
-//! quantize, a key out of range, an event outside the pass's window, a
-//! crossfaded or muted region), the use is replaced by what theirs plays
+//! quantize, a MIDI edit on an inner track with a looped region, a key out
+//! of range, an event outside the pass's window, a crossfaded or muted
+//! region), the use is replaced by what theirs plays
 //! (`unroll`, [`text::LOOPS_UNROLLED`]).
 //!
 //! **Each sequence:** when every exported use of it has the same edit
@@ -28,23 +29,28 @@
 //! length is locked to the length its use played. A looped use whose
 //! passes differ is listed under [`text::LOOPS_UNROLLED`], any other
 //! unrolled use under [`text::USES_AS_NOTES`]. A paired event is edited in place
-//! (`EventCmd::Replace`), so it keeps its event.
+//! (`EventCmd::Replace`), so it keeps its event, unless that would remove
+//! what ours' trimmed region hides.
 //!
 //! [`text::LOOPS_UNROLLED`]: super::text::LOOPS_UNROLLED
 //! [`text::SHARED_ELSEWHERE`]: super::text::SHARED_ELSEWHERE
 //! [`text::PRIVATE_COPIES`]: super::text::PRIVATE_COPIES
 //! [`text::USES_AS_NOTES`]: super::text::USES_AS_NOTES
 
+use super::loops::beside;
 use super::{Cx, LaneEdit, lane_rows, run};
 use crate::dawproject::merge::decide::{same_note, same_region, ticks_near, used_elsewhere};
+use crate::dawproject::merge::text;
 use crate::dawproject::record::{EventAt, PNote, PRegion, UseAt};
-use core_model::command::{Command, EventCmd, ReferenceCmd, SequenceCmd};
+use crate::unlocked::{locked_lanes, set_locked, unlocked};
+use core_model::command::{Command, EventCmd, ReferenceCmd, SequenceCmd, apply};
 use core_model::document::Document;
 use core_model::error::ModelError;
 use core_model::event::{EventBody, EventSpec, LoopCount};
 use core_model::history::History;
-use core_model::ids::{AnyId, EventId, SeqId};
+use core_model::ids::{AnyId, EventId, LaneId, SeqId};
 use core_model::lane::Lane;
+use core_model::midi_region::ownable;
 use core_model::query::{reference_span, seq_length};
 use core_model::sequence::{SeqLength, Sequence};
 use core_model::time::Tick;
@@ -429,6 +435,7 @@ fn pass_edits(
         if let Some(l) = &c.ours {
             let (i, body, lane) = index_of(&l.at)?;
             if !plain(lane)
+                || (body.is_midi() && super::loops::any(lane))
                 || matches!(
                     body,
                     EventBody::AudioRegion {
@@ -466,7 +473,7 @@ fn pass_edits(
             None => note_lane,
         };
         let lane = target.lanes.get(li)?;
-        if !plain(lane) {
+        if !plain(lane) || (!matches!(g.key, Key::Region(_)) && super::loops::any(lane)) {
             return None;
         }
         let tick = x.saturating_sub(lane.play_shift.0);
@@ -525,7 +532,11 @@ fn changes_length(doc: &Document, s: SeqId, edit: &Edit) -> bool {
     if matches!(seq.length, SeqLength::Locked(_)) {
         return false;
     }
-    let mut h = History::new(doc.clone());
+    // A lock is no answer about the length: `write` meets it.
+    let Ok(copy) = unlocked(doc, s) else {
+        return true;
+    };
+    let mut h = History::new(copy);
     if edit_seq(&mut h, s, edit, None).is_err() {
         return true;
     }
@@ -761,7 +772,15 @@ fn events_of(s: &Sequence) -> Vec<u64> {
 pub(super) fn write(h: &mut History, shared: &Shared) -> Result<(), ModelError> {
     for e in &shared.edits {
         match e {
-            SeqEdit::Direct(s, edit) => edit_seq(h, *s, edit, None)?,
+            SeqEdit::Direct(s, edit) => {
+                let name = h.doc().sequence(*s)?.name.clone();
+                edit_seq(h, *s, edit, None).map_err(|e| match e {
+                    ModelError::TrackLocked { .. } => {
+                        ModelError::Refused(text::sequence_locked(&name))
+                    }
+                    e => e,
+                })?;
+            }
             SeqEdit::Copy(u, s, edit) => {
                 let before = events_of(h.doc().sequence(*s)?);
                 let r = run(
@@ -785,7 +804,16 @@ pub(super) fn write(h: &mut History, shared: &Shared) -> Result<(), ModelError> 
                 let map: BTreeMap<u64, u64> = before.into_iter().zip(after).collect();
                 let length = h.doc().sequence(*s)?.length;
                 let was = seq_length(h.doc(), *s)?;
+                // The lock is the original's, which stays as it is: the copy
+                // takes the edit, then is locked as well.
+                let held = locked_lanes(h.doc(), copy)?;
+                if !held.is_empty() {
+                    run(h, set_locked(copy, held.clone(), false))?;
+                }
                 edit_seq(h, copy, edit, Some(&map))?;
+                if !held.is_empty() {
+                    run(h, set_locked(copy, held, true))?;
+                }
                 // An unlocked copy whose edit would change its length is
                 // locked to the length its use played (fix round 1).
                 if !matches!(length, SeqLength::Locked(_)) && seq_length(h.doc(), copy)? != was {
@@ -803,8 +831,15 @@ pub(super) fn write(h: &mut History, shared: &Shared) -> Result<(), ModelError> 
     Ok(())
 }
 
+/// Whether `cmd`, an edit of MIDI events, would grow a trimmed region and
+/// remove what its edge hides.
+fn uncovers(h: &History, cmd: &Command) -> Result<bool, ModelError> {
+    Ok(!apply(h.doc(), cmd)?.report.removed.is_empty())
+}
+
 /// `edit` written into sequence `s`, its events named through `map` (a
-/// private copy's).
+/// private copy's). MIDI events that would grow a trimmed region over what
+/// it hides go into a region of their own, so what is hidden stays stored.
 fn edit_seq(
     h: &mut History,
     s: SeqId,
@@ -823,16 +858,20 @@ fn edit_seq(
         run(h, Command::Event(EventCmd::Delete { events: dels }))?;
     }
     let mut inserts: BTreeMap<usize, Vec<EventSpec>> = BTreeMap::new();
+    let mut apart: BTreeMap<LaneId, Vec<EventSpec>> = BTreeMap::new();
     for r in &edit.adds {
         match r.replaces.and_then(id) {
             Some(event) => {
-                run(
-                    h,
-                    Command::Event(EventCmd::Replace {
-                        event,
-                        spec: r.spec.clone(),
-                    }),
-                )?;
+                let spec = r.spec.clone();
+                let replace = Command::Event(EventCmd::Replace { event, spec });
+                if ownable(&r.spec.body) && uncovers(h, &replace)? {
+                    let lane = h.doc().event(event)?.1.lane;
+                    let events = vec![event];
+                    run(h, Command::Event(EventCmd::Delete { events }))?;
+                    apart.entry(lane).or_default().push(r.spec.clone());
+                } else {
+                    run(h, replace)?;
+                }
             }
             None => inserts.entry(r.lane).or_default().push(r.spec.clone()),
         }
@@ -841,14 +880,25 @@ fn edit_seq(
         let Some(lane) = h.doc().sequence(s)?.lanes.get(li).map(|l| l.id) else {
             continue;
         };
-        run(
-            h,
-            Command::Event(EventCmd::Insert {
+        let (midi, rest): (Vec<_>, Vec<_>) = events.into_iter().partition(|e| ownable(&e.body));
+        for (events, midi) in [(midi, true), (rest, false)] {
+            if events.is_empty() {
+                continue;
+            }
+            let insert = Command::Event(EventCmd::Insert {
                 seq: s,
                 lane,
-                events,
-            }),
-        )?;
+                events: events.clone(),
+            });
+            if midi && uncovers(h, &insert)? {
+                apart.entry(lane).or_default().extend(events);
+            } else {
+                run(h, insert)?;
+            }
+        }
+    }
+    for (lane, events) in apart {
+        beside(h, (s, lane), events)?;
     }
     Ok(())
 }

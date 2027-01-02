@@ -16,6 +16,7 @@ use crate::arrangement::{
 };
 use crate::document::DocumentModel;
 use crate::editor::{DetailSlot, GESTURE_OPEN, Snap, Tool};
+use crate::pattern_hits::PatternGround;
 use crate::select_modify::{GestureOrigin, select_request};
 
 /// Ticks held within the time axis's reach, so sums cannot overflow.
@@ -71,7 +72,7 @@ impl NoteDrag {
         }
     }
 
-    /// Every selected note of the shown tracks when the pressed one is
+    /// Every selected note heard on the shown tracks when the pressed one is
     /// selected, the pressed one first; else the pressed one alone.
     pub fn events(pressed: u64, selected: &HashSet<u64>, lanes: &[LaneNotes]) -> Vec<u64> {
         if !selected.contains(&pressed) {
@@ -79,7 +80,7 @@ impl NoteDrag {
         }
         let others = lanes
             .iter()
-            .flat_map(|l| l.notes().iter().map(|n| n.id))
+            .flat_map(|l| l.notes().iter().filter(|n| !n.hidden).map(|n| n.id))
             .filter(|id| *id != pressed && selected.contains(id));
         std::iter::once(pressed).chain(others).collect()
     }
@@ -341,6 +342,33 @@ impl RollFrame {
     }
 }
 
+/// Dragged notes of one track that started outside its patterns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutsideNotes {
+    lane: LaneRef,
+    ground: PatternGround,
+    ticks: Vec<i64>,
+}
+
+impl OutsideNotes {
+    /// The track and the pattern `cmd` would put one of `notes` into.
+    fn refused(notes: &[OutsideNotes], cmd: &EditCommand) -> Option<(LaneRef, u64)> {
+        let EditCommand::Event {
+            edit:
+                EventEdit::Move { delta: by, .. }
+                | EventEdit::Nudge { ticks: by, .. }
+                | EventEdit::Duplicate { ticks: by, .. },
+        } = cmd
+        else {
+            return None;
+        };
+        notes.iter().find_map(|o| {
+            let mut to = o.ticks.iter().map(|t| t.saturating_add(*by));
+            to.find_map(|t| Some((o.lane, o.ground.refusing(t)?)))
+        })
+    }
+}
+
 /// A roll drag in progress (Swift `PianoRollView.Drag`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum RollDragState {
@@ -350,6 +378,8 @@ pub enum RollDragState {
         drag: Box<NoteDrag>,
         start_tick: i64,
         start_y: f32,
+        /// What a pattern may refuse of them.
+        outside: Vec<OutsideNotes>,
     },
     /// Painting a new note's length.
     Pencil {
@@ -399,12 +429,13 @@ pub struct RollOutcome {
     pub band: Option<Rect>,
 }
 
-/// The roll canvas's pointer state: the tool machine and the drag in
-/// progress.
+/// The roll canvas's pointer state: the tool machine, the drag in
+/// progress and the Insert Into track at the press.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RollPointer {
     pub machine: ToolMachine<RollHit>,
     pub drag: Option<RollDragState>,
+    insert_into: Option<LaneRef>,
 }
 
 impl DocumentModel {
@@ -495,6 +526,7 @@ impl DocumentModel {
         let hit = self.roll_hit_in(slot, frame, p);
         let events = pointer.machine.down(hit.clone(), p, clicks, modifiers);
         let mut out = self.roll_drag_events_in(slot, frame, &mut pointer.drag, &events);
+        pointer.insert_into = self.roll_edit_lane_in(slot);
         match (self.tool().in_editor(), &hit) {
             (Tool::Eraser, _) => {}
             (_, RollHit::Note(n)) => {
@@ -505,8 +537,10 @@ impl DocumentModel {
                     dest: self.roll_dest(&n.row, n.lane),
                 });
             }
-            (Tool::Pencil, RollHit::Empty { pitch, .. }) => {
-                if let Some(lane) = self.roll_edit_lane_in(slot) {
+            (Tool::Pencil, RollHit::Empty { tick, pitch }) => {
+                if let Some(lane) = self.roll_edit_lane_in(slot)
+                    && self.pencil_refused(slot, lane, *tick).is_none()
+                {
                     out.audition.push(AuditionRequest::Sound {
                         pitch: *pitch,
                         velocity: Pencil::VELOCITY,
@@ -537,7 +571,8 @@ impl DocumentModel {
         p: Point,
         modifiers: Modifiers,
     ) -> RollOutcome {
-        let events = pointer.machine.drag(p, modifiers);
+        let mut events = pointer.machine.drag(p, modifiers);
+        self.drop_moved_pencil(slot, pointer.insert_into, &mut events);
         self.roll_drag_events_in(slot, frame, &mut pointer.drag, &events)
     }
 
@@ -560,10 +595,30 @@ impl DocumentModel {
         p: Point,
         modifiers: Modifiers,
     ) -> RollOutcome {
-        let events = pointer.machine.up(p, modifiers);
+        let mut events = pointer.machine.up(p, modifiers);
+        self.drop_moved_pencil(slot, pointer.insert_into, &mut events);
         let mut out = self.roll_drag_events_in(slot, frame, &mut pointer.drag, &events);
         out.audition.push(AuditionRequest::Silence);
         out
+    }
+
+    /// Takes the pencil's new note out of `events` when Insert Into is no
+    /// longer `pressed`, the track the button went down for.
+    fn drop_moved_pencil(
+        &mut self,
+        slot: DetailSlot,
+        pressed: Option<LaneRef>,
+        events: &mut Vec<MachineEvent<RollHit>>,
+    ) {
+        if self.tool().in_editor() != Tool::Pencil {
+            return;
+        }
+        events.retain(|e| match e {
+            MachineEvent::Click { hit, .. } | MachineEvent::Begin { hit, .. } => {
+                !matches!(hit, RollHit::Empty { .. }) || !self.insert_into_moved(slot, pressed)
+            }
+            _ => true,
+        });
     }
 
     /// Escape on the canvas (Swift `PianoRollView.contentCancel`): the
@@ -676,6 +731,13 @@ impl DocumentModel {
     ) -> RollOutcome {
         let mut out = RollOutcome::default();
         for e in events {
+            // A note pressed on a track that hid since is not there.
+            if let MachineEvent::Click { hit, .. } | MachineEvent::Begin { hit, .. } = e
+                && let RollHit::Note(n) = hit
+                && self.refuse_hidden(n.lane.seq, n.lane.lane)
+            {
+                continue;
+            }
             match e {
                 MachineEvent::Click { hit, modifiers, .. } => {
                     self.roll_click(slot, hit, *modifiers, &mut out);
@@ -740,6 +802,14 @@ impl DocumentModel {
                 let Some(lane) = self.roll_edit_lane_in(slot) else {
                     return;
                 };
+                if self.refuse_locked(&[(lane.seq, lane.lane)]) {
+                    out.audition.push(AuditionRequest::Silence);
+                    return;
+                }
+                if let Some(region) = self.pencil_refused(slot, lane, *tick) {
+                    self.refuse_in_pattern(lane.seq, lane.lane, region);
+                    return;
+                }
                 if !self.open_roll_gesture(
                     slot,
                     Pencil::LABEL,
@@ -755,12 +825,50 @@ impl DocumentModel {
                 let length = Pencil::step(start, &snap, &meter);
                 self.end_gesture(Some(Pencil::command(lane, start, *pitch, length)));
             }
-            (_, RollHit::Empty { .. }) => {
+            (tool, RollHit::Empty { tick, .. }) => {
                 if !modifiers.shift {
                     self.clear_selection();
                 }
+                if tool == Tool::Eraser
+                    && let Some(lane) = self.roll_edit_lane_in(slot)
+                    && let Some(region) = self.pattern_refusing(lane.seq, lane.lane, *tick)
+                {
+                    self.refuse_in_pattern(lane.seq, lane.lane, region);
+                }
             }
         }
+    }
+
+    /// The pattern a Pencil note pressed at `tick` on `lane` would start
+    /// in.
+    fn pencil_refused(&self, slot: DetailSlot, lane: LaneRef, tick: i64) -> Option<u64> {
+        let start = Pencil::start(tick, &self.layout().snap, &self.roll_meter(slot));
+        self.pattern_refusing(lane.seq, lane.lane, start)
+    }
+
+    /// The dragged notes a pattern may refuse: those of `d` on tracks with
+    /// patterns that start outside them. A copy is a new note wherever it
+    /// starts.
+    fn notes_outside(&self, slot: DetailSlot, d: &NoteDrag) -> Vec<OutsideNotes> {
+        let moved: HashSet<u64> = d.events.iter().copied().collect();
+        self.roll_lane_notes_in(slot)
+            .iter()
+            .filter_map(|l| {
+                let ground = self.pattern_ground(l.lane.seq, l.lane.lane)?;
+                let ticks = l
+                    .notes()
+                    .iter()
+                    .filter(|n| moved.contains(&n.id))
+                    .map(|n| n.tick)
+                    .filter(|t| d.copy || ground.refusing(*t).is_none())
+                    .collect();
+                Some(OutsideNotes {
+                    lane: l.lane,
+                    ground,
+                    ticks,
+                })
+            })
+            .collect()
     }
 
     fn roll_begin(
@@ -775,11 +883,25 @@ impl DocumentModel {
         match (self.tool().in_editor(), hit) {
             (Tool::Eraser, _) => {
                 let erased = Eraser::adding_hit(hit, &[]);
-                let lanes = self
+                let lanes: Vec<(u64, u64)> = self
                     .roll_shown_lanes_in(slot)
                     .iter()
                     .map(|l| (l.seq, l.lane))
                     .collect();
+                // A locked track beside the ones being erased from is no
+                // reason to refuse: only the pressed note's, or when there
+                // is no other.
+                let refused = match hit {
+                    RollHit::Note(n) => self.refuse_locked(&[(n.lane.seq, n.lane.lane)]),
+                    RollHit::Empty { .. } => {
+                        lanes.iter().all(|&(s, l)| self.lane_locked(s, l))
+                            && self.refuse_locked(&lanes)
+                    }
+                };
+                if refused {
+                    out.audition.push(AuditionRequest::Silence);
+                    return None;
+                }
                 if !self.open_roll_gesture(slot, Eraser::LABEL, lanes, GestureOrigin::Other, out) {
                     return None;
                 }
@@ -821,10 +943,16 @@ impl DocumentModel {
                     highest,
                     modifiers.option,
                 );
+                if self.refuse_locked(&touched) {
+                    out.audition.push(AuditionRequest::Silence);
+                    return None;
+                }
+                let outside = self.notes_outside(slot, &d);
                 if !self.open_roll_gesture(slot, d.label(), touched, GestureOrigin::Notes, out) {
                     return None;
                 }
                 Some(RollDragState::Notes {
+                    outside,
                     drag: Box::new(d),
                     start_tick: frame.axis.tick_at(from.x),
                     start_y: from.y,
@@ -832,6 +960,14 @@ impl DocumentModel {
             }
             (Tool::Pencil, RollHit::Empty { tick, pitch }) => {
                 let lane = self.roll_edit_lane_in(slot)?;
+                if self.refuse_locked(&[(lane.seq, lane.lane)]) {
+                    out.audition.push(AuditionRequest::Silence);
+                    return None;
+                }
+                if let Some(region) = self.pencil_refused(slot, lane, *tick) {
+                    self.refuse_in_pattern(lane.seq, lane.lane, region);
+                    return None;
+                }
                 if !self.open_roll_gesture(
                     slot,
                     Pencil::LABEL,
@@ -902,7 +1038,13 @@ impl DocumentModel {
                     velocity: nd.pressed.velocity,
                     dest: self.roll_dest(&nd.pressed, nd.lane),
                 };
-                let target = self.roll_target(slot, frame, d, to);
+                let mut target = self.roll_target(slot, frame, d, to);
+                if let RollDragState::Notes { outside, .. } = d
+                    && let Some(cmd) = &target
+                    && OutsideNotes::refused(outside, cmd).is_some()
+                {
+                    target = None;
+                }
                 self.update_gesture(target);
                 out.audition.push(sound);
             }
@@ -963,6 +1105,15 @@ impl DocumentModel {
             return;
         }
         let target = self.roll_target(slot, frame, &d, to);
+        if let RollDragState::Notes { outside, .. } = &d
+            && let Some((lane, region)) = target
+                .as_ref()
+                .and_then(|t| OutsideNotes::refused(outside, t))
+        {
+            self.cancel_gesture();
+            self.refuse_in_pattern(lane.seq, lane.lane, region);
+            return;
+        }
         self.end_gesture(target);
     }
 
@@ -981,6 +1132,7 @@ impl DocumentModel {
                 drag,
                 start_tick,
                 start_y,
+                ..
             } => {
                 let raw = frame.axis.tick_at(to.x).saturating_sub(*start_tick);
                 // Without horizontal motion a resize changes nothing (a

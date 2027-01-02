@@ -34,9 +34,28 @@ pub fn apply(host: &mut PluginHost, marks: &mut HostMarks) {
 /// running the scanner (test hook).
 #[cfg(feature = "test-hooks")]
 pub fn add_test_bundle(path: &std::path::Path) -> Result<(), crate::VizError> {
-    use core_host::catalog::{CatalogEntry, ScanStatus, Source};
-    let src = Source::clap_bundle(path);
-    let listed = core_host::clap::list_bundle(path).map_err(|e| crate::VizError::Engine {
+    add_bundle(
+        core_host::catalog::Source::clap_bundle(path),
+        core_host::clap::list_bundle(path),
+    )
+}
+
+/// [`add_test_bundle`] for the VST3 bundle at `path` (test hook).
+#[cfg(feature = "test-hooks")]
+pub fn add_test_vst3_bundle(path: &std::path::Path) -> Result<(), crate::VizError> {
+    add_bundle(
+        core_host::catalog::Source::vst3_bundle(path),
+        core_host::vst3::list_bundle(path),
+    )
+}
+
+#[cfg(feature = "test-hooks")]
+fn add_bundle(
+    src: core_host::catalog::Source,
+    listed: Result<Vec<(core_model::mixer::PluginRef, PluginKind)>, core_host::HostError>,
+) -> Result<(), crate::VizError> {
+    use core_host::catalog::{CatalogEntry, ScanStatus};
+    let listed = listed.map_err(|e| crate::VizError::Engine {
         message: e.to_string(),
     })?;
     let entries = listed

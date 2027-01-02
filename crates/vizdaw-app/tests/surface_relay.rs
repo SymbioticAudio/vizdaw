@@ -34,6 +34,7 @@ fn command(id: &str, programmatic: bool) -> SurfaceEventRow {
     SurfaceEventRow::Command {
         id: id.into(),
         programmatic,
+        host_time_ns: None,
     }
 }
 
@@ -41,6 +42,7 @@ fn step(id: &str, programmatic: bool) -> RelayStep {
     RelayStep::Command {
         id: id.into(),
         programmatic,
+        host_time_ns: None,
     }
 }
 
@@ -84,6 +86,7 @@ fn events_select_jog_and_run_commands() {
             id: "transport.stop".into(),
             programmatic: false,
             bypass: true,
+            host_time_ns: None,
         }]
     );
     assert_eq!(m.selected_strips(), &BTreeSet::from([2]));
@@ -166,6 +169,24 @@ fn arm_toggles_the_strips_input_track() {
     );
 }
 
+/// The core refuses to arm a locked track: the status line says why.
+#[test]
+fn arming_a_locked_track_says_so() {
+    let fake = demo_fake();
+    let mut bass = lane_row(40, "Bass", false);
+    bass.audio_out = Some(7);
+    bass.locked = true;
+    fake.set_lanes(3, vec![bass]);
+    let (f, mut m) = open(fake);
+    m.select(Some(3));
+    let why = "Bass is locked. Nothing was changed.";
+    f.set_edit_error(Some(VizError::Model {
+        message: why.into(),
+    }));
+    assert!(m.apply_surface_step(RelayStep::Arm(Some(7))).is_none());
+    assert_eq!(m.status(), Some(why));
+}
+
 /// Final review R3: a command that can open a dialog runs without the
 /// keyboard bypass; steps keep their order across batches.
 #[test]
@@ -183,11 +204,13 @@ fn dialog_commands_do_not_bypass() {
                 id: "file.save".into(),
                 programmatic: false,
                 bypass: false,
+                host_time_ns: None,
             },
             SurfaceCommand {
                 id: "transport.stop".into(),
                 programmatic: false,
                 bypass: true,
+                host_time_ns: None,
             },
         ]
     );
@@ -396,11 +419,13 @@ fn an_injected_save_opens_no_dialog() {
                 id: "file.save".into(),
                 programmatic: true,
                 bypass: false,
+                host_time_ns: None,
             },
             SurfaceCommand {
                 id: "edit.undo".into(),
                 programmatic: false,
                 bypass: true,
+                host_time_ns: None,
             },
         ]
     );

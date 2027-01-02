@@ -504,6 +504,23 @@ pub(crate) struct Touching {
     pub valued: bool,
 }
 
+/// When a target was last touched or let go in a writing pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Moved {
+    /// How many loop passes had landed ([`Writing::landed`]).
+    pub landed: usize,
+    /// It writes.
+    pub writes: bool,
+}
+
+impl Moved {
+    /// Touched on `path` after `landed` passes.
+    pub fn on(path: Path, landed: usize) -> Moved {
+        let writes = matches!(path, Path::Write(..));
+        Moved { landed, writes }
+    }
+}
+
 /// A writing pass (Rulings 7, 9, 19, 23, 24).
 #[derive(Debug)]
 pub(crate) struct Writing {
@@ -537,8 +554,9 @@ pub(crate) struct Writing {
     /// The holds were sent again once the tap rolled (re-review m4).
     pub holds_resent: bool,
     /// The targets touched since the pass began: their holds are not
-    /// sent again (re-review m4).
-    pub moved: BTreeSet<AutomationTarget>,
+    /// sent again (re-review m4). With when they were last touched or let
+    /// go.
+    pub moved: BTreeMap<AutomationTarget, Moved>,
     /// Loop passes already landed at their wrap (plan 5e-1 Task 12): the
     /// writer's passes before this one are in the document.
     pub landed: usize,
@@ -558,6 +576,28 @@ pub(crate) struct Writing {
 }
 
 impl Writing {
+    /// `t` is touched on `path`, or let go.
+    pub fn touched(&mut self, t: AutomationTarget, path: Path) {
+        self.moved.insert(t, Moved::on(path, self.landed));
+    }
+
+    /// The targets with writes that are not in the document, besides those
+    /// still touched.
+    pub fn unlanded(&self) -> BTreeSet<AutomationTarget> {
+        let writes = |list: &Vec<Stamped>| list.iter().any(|s| s.tag != 0);
+        let stamps = self.stamps.iter().filter(|(_, list)| writes(list));
+        let mut out: BTreeSet<_> = stamps.map(|(t, _)| *t).collect();
+        // Its stamps may still come. The pass it was made in is the first one
+        // that has not landed, or the next when that is over already.
+        let late = |m: &Moved| m.writes && self.landed < m.landed.saturating_add(2);
+        out.extend(self.moved.iter().filter(|(_, m)| late(m)).map(|(t, _)| *t));
+        // Write mode holds its controls for the first pass only.
+        if self.landed == 0 {
+            out.extend(self.holds.iter().map(|(t, _)| *t));
+        }
+        out
+    }
+
     /// The writer's writes of this pass up to `end_run`, of passes from
     /// [`Writing::landed`] on and before `until` (all when `None`), read
     /// against `doc` (which holds the landed passes), in the model's terms.
@@ -1082,6 +1122,71 @@ pub(crate) fn lane_name(doc: &Document, t: AutomationTarget, param_name: Option<
         Some(s) => format!("{s} {what}"),
         None => what,
     }
+}
+
+/// What a message calls `t`: "Volume of Audio 1", "Send 2 of Drums", "Time
+/// of Echo Bus", "Volume of VCA Kit". A parameter without a name is
+/// "Parameter <id>".
+fn control_name(doc: &Document, t: AutomationTarget, param_name: Option<&str>) -> String {
+    let strip = strip_of(doc, t).and_then(|s| doc.mixer().strip(s).ok());
+    let strip = strip.map(|s| s.name.clone());
+    let (what, whose) = match t {
+        AutomationTarget::StripFader(_) => ("Volume".to_string(), strip),
+        AutomationTarget::VcaFader(v) => {
+            let vca = doc.mixer().vca(v).ok();
+            let label = vca.map(|x| core_model::groups::vca_label(&x.name));
+            ("Volume".to_string(), label)
+        }
+        AutomationTarget::StripPan(_) => ("Pan".to_string(), strip),
+        AutomationTarget::StripMute(_) => ("Mute".to_string(), strip),
+        AutomationTarget::StripSolo(_) => ("Solo".to_string(), strip),
+        AutomationTarget::SendLevel(_, i) => (format!("Send {}", u32::from(i.0) + 1), strip),
+        AutomationTarget::PluginParam(_, id) => match param_name {
+            Some(n) if !n.trim().is_empty() => (n.to_string(), strip),
+            _ => (format!("Parameter {}", id.0), strip),
+        },
+        AutomationTarget::VelocityScale(d) => {
+            let dest = doc.instruments().get(&d).map(|d| d.name.clone());
+            ("Velocity scale".to_string(), dest)
+        }
+    };
+    match whose {
+        Some(w) => format!("{what} of {w}"),
+        None => what,
+    }
+}
+
+/// The hidden tracks `writes` changed from `before` to `after`, each as the
+/// control (see [`control_name`]) and the track's name. `owner` is the
+/// session whose plug-ins name their parameters.
+pub(crate) fn hidden_written(
+    owner: u64,
+    before: &Document,
+    after: &Document,
+    writes: &[core_model::command::AutomationWrite],
+) -> Vec<(String, String)> {
+    let points = |l: &core_model::lane::Lane, t| -> Vec<core_model::ids::EventId> {
+        let events = l.active().into_iter().flat_map(|k| k.events.values());
+        events
+            .filter(|e| matches!(e.body, EventBody::Automation { target, .. } if target == t))
+            .map(|e| e.id)
+            .collect()
+    };
+    let mut out = Vec::new();
+    for w in writes {
+        let Ok(seq) = after.sequence(w.seq) else {
+            continue;
+        };
+        for l in seq.lanes.iter().filter(|l| l.hidden) {
+            let old = before.lane(w.seq, l.id).ok();
+            if old.map_or_else(Vec::new, |l| points(l, w.target)) != points(l, w.target) {
+                let param = param_info(owner, w.target).map(|p| p.name);
+                let control = control_name(after, w.target, param.as_deref());
+                out.push((control, l.name.clone()));
+            }
+        }
+    }
+    out
 }
 
 /// How many times [`existing_all`] flattened a sequence (plan 5e-2
@@ -1612,6 +1717,11 @@ mod tests {
                 .unwrap()
                 .id;
             assert_eq!(lane_name(&d, AutomationTarget::VcaFader(v), None), want);
+            let control = want.trim_end_matches(" Fader");
+            assert_eq!(
+                control_name(&d, AutomationTarget::VcaFader(v), None),
+                format!("Volume of {control}")
+            );
         }
     }
 

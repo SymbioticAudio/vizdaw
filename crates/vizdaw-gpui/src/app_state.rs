@@ -787,6 +787,13 @@ impl AppState {
             .unwrap_or_else(|| SaveAction::Failed("the document is closed".into()))
     }
 
+    /// After a save, before the window closes: whether the loops are saved
+    /// too; else an alert says why not.
+    pub fn save_loops(&mut self, doc: DocId) -> bool {
+        let saved = self.store.with_document(doc, |d, _| d.save_loops());
+        saved.unwrap_or(true)
+    }
+
     /// What File › Save (or Save As, `force_as`) does now; a refusal
     /// (recording, a held merge) is put in the status line.
     pub fn save_choice(&mut self, doc: DocId, force_as: bool) -> SaveChoice {

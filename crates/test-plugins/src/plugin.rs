@@ -3,7 +3,7 @@
 
 use crate::{
     BANK_PARAMS, Kind, PARAM_BANK_FIRST, PARAM_GAIN, PARAM_HARD_REALTIME, PARAM_LATENCY,
-    PARAM_RENDER_OFFLINE, PARAM_SELF_PRESET, PARAM_WIGGLE,
+    PARAM_RENDER_OFFLINE, PARAM_REPORTS_GAIN, PARAM_SELF_PRESET, PARAM_WIGGLE, STATE_JAMS,
 };
 use clack_extensions::audio_ports::{
     AudioPortFlags, AudioPortInfo, AudioPortInfoWriter, AudioPortType, PluginAudioPorts,
@@ -19,7 +19,7 @@ use clack_extensions::params::{
     PluginAudioProcessorParams, PluginMainThreadParams, PluginParams,
 };
 use clack_extensions::render::{PluginRender, PluginRenderImpl, RenderMode};
-use clack_extensions::state::{PluginState, PluginStateImpl};
+use clack_extensions::state::{HostState, PluginState, PluginStateImpl};
 use clack_extensions::timer::PluginTimer;
 use clack_plugin::events::event_types::{
     ParamGestureBeginEvent, ParamGestureEndEvent, ParamValueEvent,
@@ -51,6 +51,9 @@ impl Plugin for TestPlugin {
                 .register::<PluginState>()
                 .register::<PluginLatency>()
                 .register::<PluginRender>();
+        }
+        if kind == Some(Kind::Echo) {
+            builder.register::<PluginParams>().register::<PluginState>();
         }
         if kind.is_none_or(|k| k == Kind::Synth4) {
             builder.register::<PluginNotePorts>();
@@ -102,6 +105,12 @@ pub struct Shared<'a> {
     /// It set its own Gain ([`PARAM_SELF_PRESET`]) and has not told the
     /// host yet: its main-thread callback does.
     self_preset_pending: AtomicBool,
+    /// It reports each change of its Gain ([`PARAM_REPORTS_GAIN`]).
+    reports_gain: AtomicBool,
+    /// A report that its main-thread callback has yet to make.
+    dirty_pending: AtomicBool,
+    /// It refuses every state ([`STATE_JAMS`]).
+    jammed: AtomicBool,
 }
 
 /// The bank slot of parameter `id`.
@@ -131,6 +140,9 @@ impl<'a> Shared<'a> {
             hard_realtime: AtomicBool::new(false),
             self_preset: AtomicU64::new(0),
             self_preset_pending: AtomicBool::new(false),
+            reports_gain: AtomicBool::new(false),
+            dirty_pending: AtomicBool::new(false),
+            jammed: AtomicBool::new(false),
         }
     }
 
@@ -147,7 +159,14 @@ impl<'a> Shared<'a> {
     /// needs a restart.
     fn set_param(&self, id: u32, value: f64, active: bool) {
         match id {
-            PARAM_GAIN => self.set_gain(value),
+            PARAM_GAIN => {
+                self.set_gain(value);
+                if self.reports_gain.load(Ordering::Relaxed) {
+                    self.dirty_pending.store(true, Ordering::Release);
+                    self.host.request_callback();
+                }
+            }
+            PARAM_REPORTS_GAIN => self.reports_gain.store(value >= 0.5, Ordering::Relaxed),
             PARAM_LATENCY => {
                 let l = value.round().clamp(0.0, f64::from(MAX_LATENCY)) as u32;
                 self.want_latency.store(l, Ordering::Relaxed);
@@ -277,6 +296,12 @@ impl<'a> PluginMainThread<'a, Shared<'a>> for MainThread<'a> {
         {
             if let Some(params) = self.host.get_extension::<HostParams>() {
                 params.rescan(&self.host, ParamRescanFlags::VALUES);
+            }
+        }
+        // [`PARAM_REPORTS_GAIN`].
+        if self.shared.dirty_pending.swap(false, Ordering::Acquire) {
+            if let Some(state) = self.host.get_extension::<HostState>() {
+                state.mark_dirty(&self.host);
             }
         }
     }
@@ -459,6 +484,12 @@ impl PluginStateImpl for MainThread<'_> {
     fn load(&self, input: &mut InputStream) -> Result<(), PluginError> {
         let mut bytes = Vec::new();
         input.read_to_end(&mut bytes)?;
+        if bytes == STATE_JAMS {
+            self.shared.jammed.store(true, Ordering::Relaxed);
+        }
+        if self.shared.jammed.load(Ordering::Relaxed) {
+            return Err(PluginError::Message("jammed"));
+        }
         if bytes.len() != 16 || !bytes.starts_with(b"VZTG") {
             return Err(PluginError::Message("not a Test Gain state"));
         }
@@ -497,12 +528,14 @@ impl PluginLatencyImpl for MainThread<'_> {
 struct Voice {
     key: Option<u8>,
     phase: f32,
+    /// 1, or its velocity where the synth's Gain is above 1.
+    level: f32,
 }
 
 pub struct Processor<'a> {
     shared: &'a Shared<'a>,
     rate: f32,
-    /// Gain's delay lines (one per channel) and write position.
+    /// Gain's or Echo's delay lines (one per channel) and write position.
     delay: [Vec<f32>; 2],
     pos: usize,
     /// Copies of the inputs (main L/R, sidechain L/R).
@@ -526,11 +559,15 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Processor<'a> 
         }
         let lat = shared.want_latency.load(Ordering::Relaxed);
         shared.latency.store(lat, Ordering::Relaxed);
+        let line = match shared.kind {
+            Kind::Echo => (f64::from(crate::ECHO_FRAMES) * shared.gain()) as u32,
+            _ => lat,
+        };
         let max = cfg.max_frames_count as usize;
         Ok(Processor {
             shared,
             rate: cfg.sample_rate as f32,
-            delay: [vec![0.0; lat as usize], vec![0.0; lat as usize]],
+            delay: [vec![0.0; line as usize], vec![0.0; line as usize]],
             pos: 0,
             scratch: [
                 vec![0.0; max],
@@ -550,6 +587,7 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Processor<'a> 
     ) -> Result<ProcessStatus, PluginError> {
         let n = audio.frames_count() as usize;
         if self.shared.kind == Kind::Synth4 {
+            self.shared.read_params(events.input, true);
             return self.synth(&mut audio, events, n);
         }
         self.shared.read_params(events.input, true);
@@ -597,6 +635,10 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Processor<'a> 
                 let v = self.scratch[ch][i] * factor;
                 if lat == 0 {
                     *x = v;
+                } else if self.shared.kind == Kind::Echo {
+                    *x = v + 0.5 * self.delay[ch][pos];
+                    self.delay[ch][pos] = *x;
+                    pos = (pos + 1) % lat;
                 } else {
                     *x = self.delay[ch][pos];
                     self.delay[ch][pos] = v;
@@ -640,6 +682,7 @@ impl Processor<'_> {
     ) -> Result<ProcessStatus, PluginError> {
         let mut voices = self.voices;
         let rate = self.rate.max(1.0);
+        let by_velocity = self.shared.gain() > 1.0;
         // Render each output in turn, replaying the events per output.
         for (k, slot) in voices.iter_mut().enumerate() {
             let mut v = *slot;
@@ -656,7 +699,7 @@ impl Processor<'_> {
                         Some(key) => {
                             let f = 440.0 * 2f32.powf((f32::from(key) - 69.0) / 12.0);
                             v.phase = (v.phase + f / rate).fract();
-                            0.25 * (2.0 * v.phase - 1.0)
+                            0.25 * (2.0 * v.phase - 1.0) * v.level
                         }
                         None => 0.0,
                     };
@@ -665,16 +708,18 @@ impl Processor<'_> {
                 let Some(e) = evs.next() else {
                     break;
                 };
-                let (chan, key, on) = match e.as_core_event() {
+                let (chan, key, on, velocity) = match e.as_core_event() {
                     Some(CoreEventSpace::NoteOn(x)) => (
                         x.pckn().channel.into_specific(),
                         x.pckn().key.into_specific(),
                         true,
+                        x.velocity() as f32,
                     ),
                     Some(CoreEventSpace::NoteOff(x)) => (
                         x.pckn().channel.into_specific(),
                         x.pckn().key.into_specific(),
                         false,
+                        0.0,
                     ),
                     Some(CoreEventSpace::Midi(m)) => {
                         let [s, d1, d2] = m.data();
@@ -683,7 +728,8 @@ impl Processor<'_> {
                         if !on && !off {
                             continue;
                         }
-                        (Some(u16::from(s & 0x0F)), Some(u16::from(d1)), on)
+                        let velocity = f32::from(d2) / 127.0;
+                        (Some(u16::from(s & 0x0F)), Some(u16::from(d1)), on, velocity)
                     }
                     _ => continue,
                 };
@@ -698,6 +744,7 @@ impl Processor<'_> {
                     v = Voice {
                         key: Some(key),
                         phase: 0.0,
+                        level: if by_velocity { velocity } else { 1.0 },
                     };
                 } else if v.key == Some(key) {
                     v.key = None;

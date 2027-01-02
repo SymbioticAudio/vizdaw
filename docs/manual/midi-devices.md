@@ -65,7 +65,7 @@ Set them up in Settings ▸ Surfaces. Choose **Add Surface…**, then the surfac
 MIDI learn links a knob, fader or pad on any MIDI controller to a control or a command.
 - **A mixer control:** choose **MIDI Learn** in the control's menu, then move the hardware control. A banner at the top of the mixer shows the learn is waiting; Escape or Cancel stops it.
 - **A plug-in parameter:** touch the parameter in the plug-in window, then choose **Learn**.
-- **A command:** in Settings ▸ Keys, choose **Learn MIDI** on the command's row, then press a pad or button. Only commands a key can run can be learned.
+- **A command:** in Settings ▸ Keys, choose **Learn MIDI** on the command's row, then press a pad or button. Only commands a key can run can be learned. Learn Tap Tempo this way to tap the tempo on a pad; see [Markers and Tempo](markers-and-tempo.md).
 
 [[cmd:surface.learn]] and [[cmd:surface.unlearn]] learn and remove by command. **MIDI Learn Maps…** in a strip name's menu lists the song's learned controls, each with its source, what it drives, its mode and pick-up, and **Remove**. Commands learned to MIDI controls are listed in Settings ▸ Surfaces.
 

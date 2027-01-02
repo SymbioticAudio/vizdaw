@@ -26,11 +26,14 @@ use core_io::report::{ItemKind, Report};
 use core_model::automation::AutomationTarget;
 use core_model::command::{AudioCmd, Command, CrossfadeLength, EventCmd, MixerCmd, SettingsCmd};
 use core_model::document::{Document, SongInfo};
-use core_model::event::{EventBody, Fade, FadeShape};
+use core_model::event::{EventBody, Fade, FadeShape, LoopCount};
 use core_model::format::BitDepth;
-use core_model::ids::{LaneId, MediaId, SeqId, StripId};
+use core_model::ids::{LaneId, MediaId, SeqId, StepRowId, StripId};
 use core_model::mixer::{AuxSend, StripKind};
+use core_model::pattern::{NEW_HIT, Step, StepPattern, StepRow, StepSize};
+use core_model::time::Tick;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 const MODIFIED: u64 = 1_700_000_000;
@@ -819,6 +822,46 @@ fn midi_beside_only_with_midi() {
         "{:?}",
         x.report
     );
+}
+
+/// A pattern's hits are in the MIDI file beside the AAF, and it is said.
+#[test]
+fn a_pattern_is_in_the_midi_file_beside() {
+    let mut g = song(1);
+    g.region(0, 0, 48_000, 0.0, 0);
+    let (dest, _) = g.b.plugin_dest("Synth", clap("org.example.synth")).unwrap();
+    let lane = g.b.lane(g.seq, "Beat", Some(dest)).unwrap();
+    let row = StepRow {
+        id: StepRowId(1),
+        name: "Kick".into(),
+        note: 36,
+        dest: None,
+        mute: false,
+        size: StepSize::Quarter,
+        hit_len: 50,
+        steps: vec![Step {
+            velocity: NEW_HIT,
+            repeats: 1,
+        }],
+    };
+    let pattern = StepPattern {
+        phase: Tick(0),
+        swing: 50,
+        rows: vec![row],
+    };
+    let body = EventBody::MidiRegion {
+        length: Tick(4 * Q),
+        name: None,
+        loop_count: LoopCount::Count(1),
+        fill_cap: None,
+        pattern: Some(Arc::new(pattern)),
+    };
+    g.b.event(g.seq, lane, 0, body).unwrap();
+    let doc = g.b.finish();
+    let x = exported(&doc, &opts(g.seq));
+    assert!(x.midi.is_some());
+    let line = "Patterns became notes";
+    assert!(has(&x.report, ItemKind::Changed, line), "{:?}", x.report);
 }
 
 // ---------------------------------------------------------------- listed

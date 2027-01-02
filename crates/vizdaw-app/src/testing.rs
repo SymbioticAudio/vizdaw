@@ -2,12 +2,15 @@
 //! flag and a call log. Behind the `test-support` feature so the GPUI
 //! crate's tests drive the same fake as this crate's.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::Mutex;
 
 use crate::DocSession;
+use crate::looper::LooperLive;
 use crate::session::CoreCalls;
 use crate::session::IdleNews;
+use core_control::registry::ArgValue;
+use core_dsp::looper::{LoopId, Press};
 use std::sync::Arc;
 use vizdaw_ffi::SequenceTemplate;
 use vizdaw_ffi::VizError;
@@ -28,11 +31,13 @@ use vizdaw_ffi::events::{
     EventKindRow, EventRow, LaneEvents, MarkerRow, MeterEntryRow, SequenceInfo, TempoPointRow,
 };
 use vizdaw_ffi::live::InputChannelsRow;
+use vizdaw_ffi::looper::{LoopOutputRow, LooperRow, ToTrackReport};
 use vizdaw_ffi::mixer::{
     BusRow, DestRow, GroupRow, LiveLoudnessRow, MidiMixRow, MixerLevels, MixerSnapshot,
     OutputPathRow, StripColourRow, StripKindRow, StripRow, SwatchRow, VcaRow,
 };
 use vizdaw_ffi::modify::{ModifyRow, ModifyTemplateRow, SettingsEdit};
+use vizdaw_ffi::pattern::{PatternHitRow, PatternReadRow, PatternRow};
 use vizdaw_ffi::record::{RecordLaneRow, RecordSpecRow, RecordStateRow, RecoveredFileRow};
 use vizdaw_ffi::rescue::RescuedRecordingsRow;
 use vizdaw_ffi::revs::LaneRev;
@@ -49,6 +54,7 @@ use vizdaw_ffi::surfaces::{
     CommandMapRow, LearnMapRow, LearnModeRow, LearnSourceRow, LearnStateRow, SurfaceEventRow,
     SurfaceKindRow, SurfacePortsRow, SurfaceRow, SurfaceStateRow,
 };
+use vizdaw_ffi::track_plays::TrackPlaysRow;
 use vizdaw_ffi::tracks::TrackKindRow;
 use vizdaw_ffi::{
     AafExportRequestRow, AafImportRequestRow, AafInfoRow, BitDepthRow, BounceCheckRow,
@@ -65,6 +71,7 @@ use vizdaw_ffi::{
 };
 use vizdaw_ffi::{BuiltinSound, EditorResize, EditorSize};
 use vizdaw_ffi::{CatalogRowFfi, PluginKey, PluginKindTag, PluginStatusRow, ScanProgress};
+use vizdaw_ffi::{InPlaceCheckRow, InPlaceReportRow, InPlaceRequestRow};
 
 struct State {
     snap: DocSnapshot,
@@ -75,6 +82,7 @@ struct State {
     transport_error: Option<VizError>,
     step_error: Option<VizError>,
     save_error: Option<VizError>,
+    loops_error: Option<VizError>,
     calls: Vec<String>,
     /// Between `co_producer_enter` and `co_producer_leave`.
     co_acting: bool,
@@ -130,7 +138,13 @@ struct State {
     /// What `output_paths` answers with.
     output_paths: Vec<OutputPathRow>,
     lanes_reads: usize,
+    plays_reads: usize,
+    /// The destinations a track's content plays besides its own.
+    plays: HashMap<u64, Vec<u64>>,
+    /// Lane revisions stay (as the core's do for a mixer edit).
+    hold_revs: bool,
     event_reads: usize,
+    pattern_reads: usize,
     auditions: Vec<(String, u8, u64, u16)>,
     /// What `audition` answers when it is not refused: false is "this
     /// session does not hold the engine".
@@ -297,8 +311,20 @@ struct Surfaces {
 struct Windows {
     /// Each slot's parameters (none: an empty list, not running).
     params: HashMap<u64, Vec<ParamRow>>,
-    /// Each built-in slot's factory presets (plugin-suite Task 6).
+    /// What `plugin_presets` answers for each slot.
     presets: HashMap<u64, vizdaw_ffi::PluginPresetsRow>,
+    /// The loopers.
+    loopers: HashMap<u64, (LooperRow, LooperLive)>,
+    /// When each `looper_to_track` was asked for.
+    to_track_times: Vec<u64>,
+    /// What a done `LoopToTrack` job answers.
+    to_track_report: Option<ToTrackReport>,
+    /// What `bounce_in_place_check` answers.
+    in_place_check: InPlaceCheckRow,
+    /// What a done `BounceInPlace` job answers.
+    in_place_report: Option<InPlaceReportRow>,
+    /// Every `looper_press`, in order.
+    looper_presses: Vec<(u64, Press, u64)>,
     /// The slots with an editor, and the size it opens at.
     editors: HashMap<u64, EditorSize>,
     /// Every `open_editor(slot, parent, scale)` that opened.
@@ -428,6 +454,8 @@ pub enum JobEnd {
 #[derive(Debug, Clone, PartialEq)]
 pub struct JobScript {
     pub steps: Vec<f32>,
+    /// What it says while it runs.
+    pub says: Option<String>,
     pub end: JobEnd,
 }
 
@@ -436,6 +464,7 @@ impl JobScript {
     pub fn done() -> Self {
         JobScript {
             steps: vec![],
+            says: None,
             end: JobEnd::Done {
                 written: vec![],
                 report: None,
@@ -450,6 +479,7 @@ impl JobScript {
     pub fn failed(message: &str) -> Self {
         JobScript {
             steps: vec![],
+            says: None,
             end: JobEnd::Failed {
                 message: message.into(),
                 problems: vec![],
@@ -460,6 +490,7 @@ impl JobScript {
     pub fn cancelled() -> Self {
         JobScript {
             steps: vec![],
+            says: None,
             end: JobEnd::Cancelled,
         }
     }
@@ -467,6 +498,12 @@ impl JobScript {
     /// Running at these progresses first, one per poll.
     pub fn steps(mut self, steps: &[f32]) -> Self {
         self.steps = steps.to_vec();
+        self
+    }
+
+    /// Its message while it runs.
+    pub fn says(mut self, message: &str) -> Self {
+        self.says = Some(message.into());
         self
     }
 
@@ -529,6 +566,9 @@ impl JobScript {
 /// What started a job, as given.
 #[derive(Debug, Clone, PartialEq)]
 pub enum JobRequest {
+    /// To Track; the log has its looper and loop.
+    LoopToTrack,
+    BounceInPlace(InPlaceRequestRow),
     Import {
         paths: Vec<String>,
         target: Option<ImportTargetRow>,
@@ -688,6 +728,7 @@ impl FakeSession {
                 warnings: vec![],
                 lane_revs: vec![],
                 edit_notes: vec![],
+                hidden_tracks: false,
             },
             next_snapshot: None,
             transport: stopped(),
@@ -696,6 +737,7 @@ impl FakeSession {
             transport_error: None,
             step_error: None,
             save_error: None,
+            loops_error: None,
             calls: vec![],
             co_acting: false,
             lanes: HashMap::new(),
@@ -743,7 +785,11 @@ impl FakeSession {
             track_synth_calls: vec![],
             output_paths: vec![],
             lanes_reads: 0,
+            plays_reads: 0,
+            plays: HashMap::new(),
+            hold_revs: false,
             event_reads: 0,
+            pattern_reads: 0,
             auditions: vec![],
             audition_sent: true,
             mixer: MixerSnapshot {
@@ -815,6 +861,11 @@ impl FakeSession {
         s.snap.clone()
     }
 
+    /// The document changed by itself, as when a job lands.
+    pub fn changed(&self) {
+        self.st().snap.version += 1;
+    }
+
     /// Makes the next command return `s`.
     pub fn bump(&self, s: DocSnapshot) {
         self.st().next_snapshot = Some(s);
@@ -842,6 +893,11 @@ impl FakeSession {
         self.st().save_error = e;
     }
 
+    /// What `save_loops` fails with.
+    pub fn set_loops_error(&self, e: Option<VizError>) {
+        self.st().loops_error = e;
+    }
+
     pub fn set_play_error(&self, e: Option<VizError>) {
         self.st().play_error = e;
     }
@@ -861,7 +917,29 @@ impl FakeSession {
 
     /// Scripts the lanes `lanes(seq)` returns.
     pub fn set_lanes(&self, seq: u64, rows: Vec<LaneRow>) {
-        self.st().lanes.insert(seq, rows);
+        let mut s = self.st();
+        s.lanes.insert(seq, rows);
+        Self::sync_hidden(&mut s);
+    }
+
+    /// Track `lane`'s content also plays `dests`, besides its own.
+    pub fn set_plays(&self, lane: u64, dests: &[u64]) {
+        self.st().plays.insert(lane, dests.to_vec());
+    }
+
+    /// `track_plays` calls.
+    pub fn plays_reads(&self) -> usize {
+        self.st().plays_reads
+    }
+
+    /// Whether edits leave the lane revisions as they are, as the core's
+    /// do when no track changed.
+    pub fn hold_revs(&self, on: bool) {
+        self.st().hold_revs = on;
+    }
+
+    fn sync_hidden(s: &mut State) {
+        s.snap.hidden_tracks = s.lanes.values().flatten().any(|l| l.hidden);
     }
 
     /// Scripts the regions `regions(seq, _)` returns.
@@ -1367,6 +1445,10 @@ impl FakeSession {
 
     /// Like the core: the snapshot lists a revision for every lane.
     fn sync_revs(s: &mut State) {
+        Self::sync_hidden(s);
+        if s.hold_revs {
+            return;
+        }
         let mut seqs: Vec<&u64> = s.lanes.keys().collect();
         seqs.sort();
         let rev = s.snap.version;
@@ -1396,6 +1478,7 @@ impl FakeSession {
     /// Makes `call` (`begin_edit`, `edit_gesture`, `end_edit`,
     /// `abort_edit`, `edit_all`, `seconds_at`, `ticks_at`, `ui_layout`,
     /// `set_ui_layout`, `destinations`, `lanes`, `lane_events`, `audition`,
+    /// `track_plays`,
     /// `set_destination_mpe`, `track_synth`) answer `e` every time
     /// (`None`: normally again).
     pub fn set_call_error(&self, call: &str, e: Option<VizError>) {
@@ -1494,6 +1577,11 @@ impl FakeSession {
     /// `drum_lanes` calls.
     pub fn drum_lanes_reads(&self) -> usize {
         self.st().drums.reads
+    }
+
+    /// `pattern_hits` calls.
+    pub fn pattern_reads(&self) -> usize {
+        self.st().pattern_reads
     }
 
     /// `lane_events` calls.
@@ -1772,15 +1860,76 @@ impl FakeSession {
         self.st().windows.params.insert(slot, params);
     }
 
+    /// What the looper in slot `slot` holds and does.
+    pub fn set_looper(&self, slot: u64, row: LooperRow, live: LooperLive) {
+        self.st().windows.loopers.insert(slot, (row, live));
+    }
+
+    /// Every press on a looper that was taken: its slot, the press, and
+    /// its time on the host clock (0: now).
+    pub fn looper_presses(&self) -> Vec<(u64, Press, u64)> {
+        self.st().windows.looper_presses.clone()
+    }
+
+    /// What every To Track that is done says it made.
+    pub fn set_to_track_report(&self, report: ToTrackReport) {
+        self.st().windows.to_track_report = Some(report);
+    }
+
+    /// What Bounce in Place's check answers (default: nothing to say).
+    pub fn set_in_place_check(&self, row: InPlaceCheckRow) {
+        self.st().windows.in_place_check = row;
+    }
+
+    /// What every Bounce in Place that is done says it added.
+    pub fn set_in_place_report(&self, report: InPlaceReportRow) {
+        self.st().windows.in_place_report = Some(report);
+    }
+
+    /// The host time of every To Track that was started.
+    pub fn to_track_times(&self) -> Vec<u64> {
+        self.st().windows.to_track_times.clone()
+    }
+
+    /// Slot `slot` holds no looper any more.
+    pub fn forget_looper(&self, slot: u64) {
+        self.st().windows.loopers.remove(&slot);
+    }
+
     /// Slot `slot`'s factory presets and the one it holds (a built-in).
     pub fn set_presets(&self, slot: u64, names: &[&str], current: Option<u32>) {
-        self.st().windows.presets.insert(
+        let current = current.and_then(|i| names.get(i as usize));
+        self.set_preset_row(
             slot,
             vizdaw_ffi::PluginPresetsRow {
-                names: names.iter().map(|n| (*n).to_owned()).collect(),
-                current,
+                factory: names.iter().map(|n| (*n).to_owned()).collect(),
+                current: current.map(|n| vizdaw_ffi::CurrentPreset {
+                    from: vizdaw_ffi::PresetFrom::Factory,
+                    name: (*n).to_owned(),
+                }),
+                offered: true,
+                ..Default::default()
             },
         );
+    }
+
+    /// What `plugin_presets` answers for slot `slot`.
+    pub fn set_preset_row(&self, slot: u64, row: vizdaw_ffi::PluginPresetsRow) {
+        self.st().windows.presets.insert(slot, row);
+    }
+
+    /// Preset work that begins: logged, or refused as scripted. Its files
+    /// are none.
+    fn preset_work(
+        &self,
+        call: &str,
+        slot: u64,
+        args: &str,
+    ) -> Result<vizdaw_ffi::PresetWork, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, call)?;
+        s.calls.push(format!("{call} slot={slot}{args}"));
+        Ok(vizdaw_ffi::PresetWork::scripted(slot))
     }
 
     /// Slot `slot` has no parameters (it is not running).
@@ -2184,6 +2333,7 @@ impl FakeSession {
         }
         if let Some(p) = job.script.steps.get(step) {
             row.progress = *p;
+            row.message = job.script.says.clone();
             return Ok(row);
         }
         match &job.script.end {
@@ -2577,6 +2727,175 @@ impl DocSession for FakeSession {
         Self::scripted(&mut s, "plugin_presets")?;
         Ok(s.windows.presets.get(&slot).cloned().unwrap_or_default())
     }
+    fn preset_list(&self, slot: u64) -> Result<vizdaw_ffi::PresetWork, VizError> {
+        self.preset_work("preset_list", slot, "")
+    }
+    fn preset_load(
+        &self,
+        slot: u64,
+        name: String,
+        from: Option<vizdaw_ffi::PresetFrom>,
+        mark: Option<String>,
+    ) -> Result<vizdaw_ffi::PresetWork, VizError> {
+        let args = format!(" name={name} from={from:?} mark={mark:?}");
+        self.preset_work("preset_load", slot, &args)
+    }
+    fn preset_save(
+        &self,
+        slot: u64,
+        name: String,
+        replace: Option<String>,
+    ) -> Result<vizdaw_ffi::PresetWork, VizError> {
+        let args = format!(" name={name} replace={replace:?}");
+        self.preset_work("preset_save", slot, &args)
+    }
+    fn preset_rename(
+        &self,
+        slot: u64,
+        name: String,
+        to: String,
+        mark: String,
+    ) -> Result<vizdaw_ffi::PresetWork, VizError> {
+        let args = format!(" name={name} to={to} mark={mark}");
+        self.preset_work("preset_rename", slot, &args)
+    }
+    fn preset_delete(
+        &self,
+        slot: u64,
+        name: String,
+        mark: String,
+    ) -> Result<vizdaw_ffi::PresetWork, VizError> {
+        self.preset_work("preset_delete", slot, &format!(" name={name} mark={mark}"))
+    }
+    fn preset_command(
+        &self,
+        id: &str,
+        args: &[(String, ArgValue)],
+    ) -> Result<vizdaw_ffi::PresetWork, VizError> {
+        let slot = args.iter().find_map(|(n, v)| match v {
+            ArgValue::Int(i) if n == "slot" => u64::try_from(*i).ok(),
+            _ => None,
+        });
+        self.preset_work(id, slot.unwrap_or(0), &format!(" {args:?}"))
+    }
+    fn presets_folder(&self, slot: u64) -> Result<String, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "presets_folder")?;
+        Ok(format!("/presets/slot {slot}"))
+    }
+    fn preset_finish(&self, done: vizdaw_ffi::PresetDone) -> Result<DocSnapshot, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "preset_finish")?;
+        s.calls.push(format!("preset_finish slot={}", done.slot()));
+        if let Some(next) = s.next_snapshot.take() {
+            s.snap = next;
+        }
+        Ok(s.snap.clone())
+    }
+    fn looper(&self, slot: u64) -> Option<(LooperRow, LooperLive)> {
+        self.st().windows.loopers.get(&slot).cloned()
+    }
+    /// Logged as the command that makes it.
+    fn looper_press(&self, slot: u64, press: Press, host_time_ns: u64) -> Result<(), VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "looper_press")?;
+        s.calls.push(match press {
+            Press::Loop(LoopId::One) => format!("looper.loop_1 slot={slot}"),
+            Press::Loop(LoopId::Two) => format!("looper.loop_2 slot={slot}"),
+            Press::Stop => format!("looper.stop slot={slot}"),
+            Press::StopLoop(id) => format!("stop {id:?} slot={slot}"),
+            Press::Clear(LoopId::One) => format!("looper.clear slot={slot} loop=1"),
+            Press::Clear(LoopId::Two) => format!("looper.clear slot={slot} loop=2"),
+            Press::ClearAll => format!("looper.clear_all slot={slot}"),
+            Press::SongPlay | Press::SongStop => format!("song press slot={slot}"),
+        });
+        s.windows.looper_presses.push((slot, press, host_time_ns));
+        Ok(())
+    }
+    /// Logged as the command that starts it.
+    fn looper_to_track(
+        &self,
+        slot: u64,
+        loop_: u8,
+        split: bool,
+        host_time_ns: u64,
+    ) -> Result<u64, VizError> {
+        let id = self.start_job(
+            "looper_to_track",
+            format!(
+                "looper.to_track slot={slot} loop={} split={split}",
+                loop_ + 1
+            ),
+            JobKindRow::LoopToTrack,
+            JobRequest::LoopToTrack,
+        )?;
+        self.st().windows.to_track_times.push(host_time_ns);
+        Ok(id)
+    }
+    fn looper_to_track_report(&self, job: u64) -> Result<Option<ToTrackReport>, VizError> {
+        let mut s = self.st();
+        let j = Self::job_mut(&mut s.files, job)?;
+        let done = j.polls > j.script.steps.len() && matches!(j.script.end, JobEnd::Done { .. });
+        Ok(s.windows.to_track_report.clone().filter(|_| done))
+    }
+    fn bounce_in_place_check(&self, r: InPlaceRequestRow) -> Result<InPlaceCheckRow, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "bounce_in_place_check")?;
+        let _ = r;
+        Ok(s.windows.in_place_check.clone())
+    }
+    fn bounce_in_place(
+        &self,
+        r: InPlaceRequestRow,
+        without_missing: bool,
+    ) -> Result<u64, VizError> {
+        self.start_job(
+            "bounce_in_place",
+            format!("bounce_in_place without_missing={without_missing}"),
+            JobKindRow::BounceInPlace,
+            JobRequest::BounceInPlace(r),
+        )
+    }
+    fn bounce_in_place_report(&self, job: u64) -> Option<InPlaceReportRow> {
+        let mut s = self.st();
+        let j = Self::job_mut(&mut s.files, job).ok()?;
+        let done = j.polls > j.script.steps.len() && matches!(j.script.end, JobEnd::Done { .. });
+        s.windows.in_place_report.clone().filter(|_| done)
+    }
+    /// Logged as "id name=value …".
+    fn looper_change(
+        &self,
+        id: &str,
+        args: &[(String, ArgValue)],
+    ) -> Result<DocSnapshot, VizError> {
+        let mut s = self.st();
+        Self::scripted(&mut s, "looper_change")?;
+        let words = args.iter().map(|(name, v)| match v {
+            ArgValue::Text(t) => format!(" {name}={t}"),
+            ArgValue::Flag(f) => format!(" {name}={f}"),
+            ArgValue::Int(i) => format!(" {name}={i}"),
+        });
+        let line = format!("{id}{}", words.collect::<String>());
+        s.calls.push(line);
+        if id == "looper.set_output" {
+            set_loop_output(&mut s.windows.loopers, args);
+        }
+        Ok(Self::command_result(&mut s))
+    }
+    fn new_bus_for_loop(&self, slot: u64, loop_: u8, name: &str) -> Result<DocSnapshot, VizError> {
+        let mut bus = 0;
+        let logged = format!("new_bus_for_loop({slot},{loop_},{name})");
+        let snap = self.mixer_edit("new_bus_for_loop", logged, |m| {
+            bus = add_bus_strip(m, name);
+            Ok(())
+        })?;
+        let mut s = self.st();
+        let row = s.windows.loopers.get_mut(&slot);
+        if let Some(l) = row.and_then(|(r, _)| r.loops.get_mut(usize::from(loop_))) {
+            l.output = LoopOutputRow::Bus(bus);
+        }
+        Ok(snap)
+    }
     fn open_editor(&self, slot: u64, parent: u64, scale: f64) -> Result<EditorSize, VizError> {
         let mut s = self.st();
         Self::scripted(&mut s, "open_editor")?;
@@ -2882,6 +3201,29 @@ impl DocSession for FakeSession {
         Self::scripted(&mut s, "lanes")?;
         Ok(s.lanes.get(&seq).cloned().unwrap_or_default())
     }
+    fn track_plays(&self) -> Result<Vec<TrackPlaysRow>, VizError> {
+        let mut s = self.st();
+        s.plays_reads += 1;
+        Self::scripted(&mut s, "track_plays")?;
+        let mut seqs: Vec<&u64> = s.lanes.keys().collect();
+        seqs.sort();
+        let row = |seq: u64, l: &LaneRow| {
+            let own = l.midi_dest.filter(|_| l.audio_out.is_none());
+            let content = s.plays.get(&l.id).into_iter().flatten().copied();
+            let dests: BTreeSet<u64> = own.into_iter().chain(content).collect();
+            TrackPlaysRow {
+                seq,
+                lane: l.id,
+                hidden: l.hidden,
+                paths: l.audio_out.into_iter().collect(),
+                dests: dests.into_iter().collect(),
+            }
+        };
+        let rows = seqs
+            .into_iter()
+            .flat_map(|q| s.lanes[q].iter().map(|l| row(*q, l)));
+        Ok(rows.collect())
+    }
     fn new_track(
         &self,
         seq: u64,
@@ -3074,6 +3416,24 @@ impl DocSession for FakeSession {
                         l.mute = mute.unwrap_or(l.mute);
                         l.solo = solo.unwrap_or(l.solo);
                         l.arm = arm.unwrap_or(l.arm);
+                        // Arming a hidden track shows it, as in the core.
+                        l.hidden &= *arm != Some(true);
+                    }
+                }
+                LaneEdit::SetHidden { seq, lanes, hidden } => {
+                    for lane in lanes {
+                        if let Some(l) = Self::lane_mut(&mut s, *seq, *lane) {
+                            l.hidden = *hidden;
+                            l.arm &= !hidden;
+                        }
+                    }
+                }
+                LaneEdit::SetLocked { seq, lanes, locked } => {
+                    for lane in lanes {
+                        if let Some(l) = Self::lane_mut(&mut s, *seq, *lane) {
+                            l.locked = *locked;
+                            l.arm &= !locked;
+                        }
                     }
                 }
                 LaneEdit::SetMonitor { seq, lane, monitor } => {
@@ -3111,6 +3471,8 @@ impl DocSession for FakeSession {
         {
             *e = EventRow {
                 id: *event,
+                // A region keeps its pattern when the row has none.
+                pattern: row.pattern.clone().or(e.pattern.take()),
                 ..row.clone()
             };
         }
@@ -3370,6 +3732,39 @@ impl DocSession for FakeSession {
             lane,
             rev: s.snap.version,
             events: s.events.get(&(seq, lane)).cloned().unwrap_or_default(),
+        })
+    }
+    fn pattern(&self, region: u64) -> Result<Option<PatternRow>, VizError> {
+        // Of the scripted rows.
+        let s = self.st();
+        let row = s.events.values().flatten().find(|r| r.id == region);
+        row.map(|r| r.pattern.clone())
+            .ok_or_else(|| VizError::Model {
+                message: format!("no such event: {region}"),
+            })
+    }
+    fn pattern_hits(&self, seq: u64, lane: u64) -> Result<Vec<PatternHitRow>, VizError> {
+        // Of the scripted rows, worked out by the core.
+        let mut s = self.st();
+        s.pattern_reads += 1;
+        Self::scripted(&mut s, "pattern_hits")?;
+        let mut hits = Vec::new();
+        for r in s.events.get(&(seq, lane)).into_iter().flatten() {
+            if r.pattern.is_some() {
+                let e = vizdaw_ffi::events::spec(r)?.with_id(core_model::ids::EventId(r.id));
+                hits.extend(vizdaw_ffi::pattern::region_hits(&e));
+            }
+        }
+        Ok(hits)
+    }
+    fn has_pattern(&self) -> bool {
+        let s = self.st();
+        s.events.values().flatten().any(|r| r.pattern.is_some())
+    }
+    fn pattern_read(&self, region: u64) -> Result<PatternReadRow, VizError> {
+        self.st().calls.push(format!("pattern_read({region})"));
+        Err(VizError::Model {
+            message: "the fake reads no pattern".into(),
         })
     }
     fn markers(&self, _seq: u64) -> Result<Vec<MarkerRow>, VizError> {
@@ -5006,6 +5401,11 @@ impl DocSession for FakeSession {
         Self::read(&mut s, "saves_after_pass")?;
         Ok(s.rec.save_after_pass)
     }
+    fn save_loops(&self) -> Result<(), VizError> {
+        let mut s = self.st();
+        s.calls.push("save_loops".into());
+        s.loops_error.clone().map_or(Ok(()), Err)
+    }
     fn cancel_save_after_pass(&self) -> Result<(), VizError> {
         let mut s = self.st();
         Self::scripted(&mut s, "cancel_save_after_pass")?;
@@ -5266,6 +5666,7 @@ impl DocSession for FakeSession {
                 running: true,
                 params: vec![],
                 presets: vec![],
+                your_presets: vec![],
             },
         )
     }
@@ -5304,6 +5705,7 @@ impl DocSession for FakeSession {
             name: String::new(),
             notes: vec![],
             controllers: vec![],
+            patterns: vec![],
             truncated: false,
         })
     }
@@ -5389,6 +5791,7 @@ impl FakeSession {
             Ok(PreviewRow {
                 token: "0".repeat(32),
                 needs_yes: false,
+                always_asks: false,
                 items: vec![],
             })
         })
@@ -5618,6 +6021,7 @@ pub fn block_row(start: i64, end: i64, events: &[u64]) -> BlockRow {
         region: None,
         loops: 1,
         name: None,
+        pattern: false,
     }
 }
 
@@ -5892,6 +6296,7 @@ pub fn drum_hit(id: u64, tick: i64) -> DrumHitRow {
         duration: 15_360 / 4,
         velocity: 100 << 9,
         mute: false,
+        hidden: false,
     }
 }
 
@@ -6031,6 +6436,62 @@ pub fn note_row(id: u64, tick: i64, pitch: u8) -> EventRow {
         velocity: 0x8000,
         duration: 15_360,
         ..EventRow::blank(id, tick, EventKindRow::Note)
+    }
+}
+
+/// MIDI region `id` with a pattern, "Beat", `bars` bars long from `tick`:
+/// a bar of Kick (36) on beats 1 and 3 and Snare (38) on 2 and 4, each hit
+/// half a sixteenth, played over and over.
+pub fn beat_row(id: u64, tick: i64, bars: i64) -> EventRow {
+    use vizdaw_ffi::pattern::{StepCell, StepRowRow, StepSizeRow};
+    let row = |id: u64, name: &str, note: u8, on: [usize; 2]| StepRowRow {
+        id,
+        name: name.into(),
+        note,
+        dest: None,
+        mute: false,
+        size: StepSizeRow::Sixteenth,
+        hit_len: 50,
+        steps: (0..16)
+            .map(|i| StepCell {
+                velocity: if on.contains(&i) { 100 << 9 } else { 0 },
+                repeats: 1,
+            })
+            .collect(),
+    };
+    EventRow {
+        duration: bars * BAR,
+        ref_loops: 1,
+        region_name: Some("Beat".into()),
+        pattern: Some(PatternRow {
+            phase: 0,
+            swing: 50,
+            rows: vec![row(1, "Kick", 36, [0, 8]), row(2, "Snare", 38, [4, 12])],
+        }),
+        ..EventRow::blank(id, tick, EventKindRow::MidiRegion)
+    }
+}
+
+/// The loop that `looper.set_output` names goes where it says.
+fn set_loop_output(
+    loopers: &mut HashMap<u64, (LooperRow, LooperLive)>,
+    args: &[(String, ArgValue)],
+) {
+    let int = |name: &str| {
+        args.iter().find_map(|(n, v)| match v {
+            ArgValue::Int(i) if n == name => u64::try_from(*i).ok(),
+            _ => None,
+        })
+    };
+    let master = (args.iter()).any(|(n, v)| n == "to" && *v == ArgValue::Text("master".into()));
+    let row = int("slot").and_then(|s| loopers.get_mut(&s));
+    let loop_ = int("loop").map_or(0, |l| usize::from(l == 2));
+    if let Some(l) = row.and_then(|(r, _)| r.loops.get_mut(loop_)) {
+        l.output = match int("bus") {
+            Some(b) => LoopOutputRow::Bus(b),
+            None if master => LoopOutputRow::Master,
+            None => LoopOutputRow::Channel,
+        };
     }
 }
 
@@ -6265,6 +6726,8 @@ pub fn lane_row(id: u64, name: &str, mute: bool) -> LaneRow {
         takes: vec![],
         active_take_id: 0,
         co_producer: false,
+        hidden: false,
+        locked: false,
     }
 }
 
@@ -7085,6 +7548,10 @@ impl CoreCalls for FakeCore {
     }
     fn bundled_au_present(&self) -> bool {
         self.source("bundled_au_present", |s| !s.no_bundled_au)
+    }
+    fn presets_folder(&self) -> Result<String, VizError> {
+        Self::scripted(&mut self.st(), "presets_folder")?;
+        Ok("/presets".into())
     }
     /// Logged even when refused, so a test sees what was asked.
     fn install_multiq(&self, dest: Option<String>, replace: bool) -> Result<String, VizError> {

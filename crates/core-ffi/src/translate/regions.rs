@@ -19,8 +19,8 @@ use core_control::registry::{
     self, ArgValue, FADE_MS_MAX, REGION_CREATE_MAX_BAR, REGION_CREATE_MAX_BARS,
 };
 use core_model::command::region::{
-    JOIN_MIDI_ONLY, JOIN_NEEDS_TWO, JOIN_ONE_TRACK, JOIN_SAME_MUTE, LOOP_MIDI_ONLY,
-    UNLOOP_BETWEEN_TO_JOIN, UNLOOP_TO_JOIN, UNLOOP_TO_SPLIT,
+    CONVERT_TO_JOIN, JOIN_MIDI_ONLY, JOIN_NEEDS_TWO, JOIN_ONE_TRACK, JOIN_SAME_MUTE,
+    LOOP_MIDI_ONLY, UNLOOP_BETWEEN_TO_JOIN, UNLOOP_TO_JOIN, UNLOOP_TO_SPLIT,
 };
 use core_model::command::{
     AudioCmd, Command, CrossfadeLength, EventCmd, PasteEvent, PasteTrack, RegionCmd,
@@ -364,7 +364,8 @@ pub const TRIM_AUDIO: &str =
 /// `start_frames`, both within the media; its start moves with
 /// `start_frames`, so the audio stays where it was. A MIDI region's
 /// window becomes `tick` for `length_ticks`; its notes stay where they
-/// are, those outside hidden, not deleted. Each kind takes only its own
+/// are, those outside hidden, not deleted; an edge moved out brings back
+/// none that it hid. Each kind takes only its own
 /// pair, both given.
 pub(crate) fn trim(
     doc: &Document,
@@ -604,6 +605,7 @@ pub(crate) fn join(
     }
     let mut regions = Vec::with_capacity(ids.len());
     let mut place = None;
+    let mut patterned = false;
     let mut looped = false;
     let mut mutes = std::collections::BTreeSet::new();
     let mut span: Option<(Tick, Tick)> = None;
@@ -616,6 +618,7 @@ pub(crate) fn join(
             EventBody::MidiRegion {
                 loop_count, length, ..
             } => {
+                patterned |= ev.pattern().is_some();
                 looped |= *loop_count != LoopCount::Count(1);
                 let (a, b) = (ev.tick, ev.tick + *length);
                 span = Some(span.map_or((a, b), |(s, t)| (s.min(a), t.max(b))));
@@ -633,6 +636,9 @@ pub(crate) fn join(
             return Err(model(format!("{id}: {JOIN_ONE_TRACK}")));
         }
         regions.push(event);
+    }
+    if patterned {
+        return Err(model(format!("{id}: {CONVERT_TO_JOIN}")));
     }
     if looped {
         return Err(model(format!("{id}: {UNLOOP_TO_JOIN}")));
@@ -939,4 +945,75 @@ fn fade_shape(text: &str) -> Option<FadeShape> {
         "s_curve" => FadeShape::SCurve,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::snapshot::ParamRow;
+    use core_host::PluginKind;
+    use core_model::command::{SequenceCmd, apply};
+    use core_model::event::EventSpec;
+    use core_model::ids::{PluginInstanceId, StepRowId};
+    use core_model::mixer::PluginRef;
+    use core_model::pattern::{NEW_HIT, Step, StepPattern, StepRow, StepSize};
+
+    struct NoHost;
+
+    impl PluginLookup for NoHost {
+        fn resolve(&self, _: &str, _: PluginKind) -> Result<PluginRef, VizError> {
+            Err(model("no plug-ins"))
+        }
+
+        fn params(&self, _: PluginInstanceId) -> Option<Vec<ParamRow>> {
+            None
+        }
+    }
+
+    /// Co-Producer's Join names the pattern first, as the menu's does: a
+    /// loop would be undone for nothing.
+    #[test]
+    fn join_with_a_looped_pattern_says_convert() {
+        let row = StepRow {
+            id: StepRowId(0),
+            name: "Kick".into(),
+            note: 36,
+            dest: None,
+            mute: false,
+            size: StepSize::Quarter,
+            hit_len: 50,
+            steps: vec![Step {
+                velocity: NEW_HIT,
+                repeats: 1,
+            }],
+        };
+        let pattern = StepPattern {
+            phase: Tick(0),
+            swing: 50,
+            rows: vec![row],
+        };
+        let region = |tick, pattern| {
+            let body = EventBody::MidiRegion {
+                length: Tick(61_440),
+                name: None,
+                loop_count: LoopCount::Count(2),
+                fill_cap: None,
+                pattern,
+            };
+            EventSpec::new(Tick(tick), body)
+        };
+        let new = SequenceCmd::New { name: "S".into() };
+        let d = apply(&Document::new(), &Command::Sequence(new))
+            .unwrap()
+            .doc;
+        let insert = EventCmd::Insert {
+            seq: SeqId(0),
+            lane: LaneId(0),
+            events: vec![region(0, Some(pattern.into())), region(245_760, None)],
+        };
+        let d = apply(&d, &Command::Event(insert)).unwrap().doc;
+        let args = [("events".to_string(), ArgValue::Text("0,1".into()))];
+        let why = join(&d, "region.join", &args, &NoHost).unwrap_err();
+        assert!(why.to_string().contains(CONVERT_TO_JOIN), "{why}");
+    }
 }

@@ -7,6 +7,7 @@
 use crate::error::{ControlError, ErrorCode};
 use crate::keys::{KeyStroke, Modifiers, named_key};
 use crate::params::{MAX_PATH, MAX_STRING, Params};
+use crate::{looper, pattern};
 use serde_json::{Map, Value, json};
 
 /// A parameter's type.
@@ -97,6 +98,9 @@ pub enum KeyContext {
     Global,
     /// Only while step entry is on; there it wins over a global key.
     StepEntry,
+    /// Only while the Step Editor has the keyboard; there it wins over a
+    /// global key, and step entry's wins over it.
+    StepEditor,
 }
 
 impl KeyContext {
@@ -105,6 +109,7 @@ impl KeyContext {
         match self {
             KeyContext::Global => "global",
             KeyContext::StepEntry => "step_entry",
+            KeyContext::StepEditor => "step_editor",
         }
     }
 }
@@ -292,6 +297,23 @@ const fn step(
         extra_keys: keypad,
         context: KeyContext::StepEntry,
         ..cmd(id, "Step", title, Some(key), true)
+    }
+}
+
+/// `c` on `key`, live only while the Step Editor has the keyboard.
+const fn editor_key(key: &'static str, c: CommandSpec) -> CommandSpec {
+    CommandSpec {
+        shortcut: Some(key),
+        context: KeyContext::StepEditor,
+        ..key_only(c)
+    }
+}
+
+/// "Step N": for a pad, step N of the bar shown.
+const fn pad_step(id: &'static str, title: &'static str) -> CommandSpec {
+    CommandSpec {
+        help: "Turns this step of the bar shown on or off in the selected row. Give a pad each of the sixteen in Settings \u{203A} Keys.",
+        ..key_only(cmd(id, "Pattern", title, None, true))
     }
 }
 
@@ -514,7 +536,7 @@ pub const MIXER_IDS: &[&str] = &[
 ];
 
 /// A fader or send level's range in dB (plan 8d Ruling 1; −144 is −∞).
-const LEVEL_DB: (f64, f64) = (-144.0, 12.0);
+pub(crate) const LEVEL_DB: (f64, f64) = (-144.0, 12.0);
 
 /// `mixer.set_param`'s `value` range in the registry: everything
 /// [`decimal`]'s shape can spell. The plug-in's own range is the app's
@@ -769,8 +791,8 @@ const MIXER_SET_PARAM_PARAMS: &[ParamSpec] = &[
     },
 ];
 
-/// `mixer.load_preset` (plugin-suite Task 6): a built-in effect's
-/// factory preset by name.
+/// `mixer.load_preset`: a factory preset of a built-in effect, or one of
+/// the user's own of any plug-in, by name.
 const MIXER_LOAD_PRESET_PARAMS: &[ParamSpec] = &[
     MIXER_SLOT,
     ParamSpec {
@@ -779,7 +801,98 @@ const MIXER_LOAD_PRESET_PARAMS: &[ParamSpec] = &[
         required: true,
         help: "A preset name, as plugin_params lists it.",
     },
+    ParamSpec {
+        name: "from",
+        kind: ParamKind::Choice(&["factory", "yours"]),
+        required: false,
+        help: "factory or yours: which list the name is in (default: the factory one, if there is one).",
+    },
 ];
+
+/// The commands on the user's own preset files, beside
+/// `mixer.load_preset`. They change no song, so they are none of
+/// [`MIXER_IDS`].
+pub const PRESET_IDS: &[&str] = &[
+    "mixer.save_preset",
+    "mixer.rename_preset",
+    "mixer.delete_preset",
+];
+
+/// One of the user's presets.
+const OWN_PRESET: ParamSpec = ParamSpec {
+    name: "preset",
+    kind: ParamKind::Text,
+    required: true,
+    help: "The name of one of your presets for the slot's plug-in.",
+};
+
+const SAVE_PRESET_PARAMS: &[ParamSpec] = &[
+    MIXER_SLOT,
+    ParamSpec {
+        name: "name",
+        kind: ParamKind::Text,
+        required: false,
+        help: "The new preset's name, at most 100 characters; not a factory preset's.",
+    },
+    ParamSpec {
+        name: "replace",
+        kind: ParamKind::Flag,
+        required: false,
+        help: "Replace your preset of this name; the old one goes to the Trash. Without it a taken name is refused.",
+    },
+];
+
+const RENAME_PRESET_PARAMS: &[ParamSpec] = &[
+    MIXER_SLOT,
+    OWN_PRESET,
+    ParamSpec {
+        name: "name",
+        kind: ParamKind::Text,
+        required: false,
+        help: "The new name, at most 100 characters; not one that is taken.",
+    },
+];
+
+const DELETE_PRESET_PARAMS: &[ParamSpec] = &[
+    MIXER_SLOT,
+    ParamSpec {
+        required: false,
+        ..OWN_PRESET
+    },
+];
+
+/// The dialogs of [`PRESET_IDS`], one each in that order.
+pub const PRESET_DIALOGS: [&[DialogSpec]; 3] = [
+    &[DialogSpec {
+        name: "Save Preset",
+        when: "always",
+        always: true,
+        answered_by: &["name"],
+    }],
+    &[DialogSpec {
+        name: "Rename Preset",
+        when: "always",
+        always: true,
+        answered_by: &["name"],
+    }],
+    &[DialogSpec {
+        name: "Delete Preset",
+        when: "always",
+        always: true,
+        answered_by: &["preset"],
+    }],
+];
+
+/// `plugins.show_presets_folder`'s parameter.
+const SHOW_PRESETS_FOLDER_PARAMS: &[ParamSpec] = &[ParamSpec {
+    name: "slot",
+    kind: ParamKind::Int {
+        min: 1,
+        max: MAX_EXACT_ID,
+    },
+    required: false,
+    help: "A plug-in slot of the front song, for its plug-in's folder (default: the folder of all your presets).",
+}];
 
 /// `mixer.remove_bus` (plan 8d Ruling 1).
 const MIXER_REMOVE_BUS_PARAMS: &[ParamSpec] = &[mixer_id("strip", "The bus strip to remove.")];
@@ -1169,6 +1282,7 @@ const UI_PANE_PARAMS: &[ParamSpec] = &[
             "list",
             "strip_chart",
             "drum_grid",
+            "step_editor",
             "audio_editor",
             "mixer",
             "controllers",
@@ -2145,7 +2259,7 @@ pub const GRIDS: &[(&str, i64)] = &[
 const GRID_NAMES: &[&str] = &["1/4", "1/8", "1/16", "1/32", "1/8t", "1/16t"];
 
 /// The latest tick a note chore or a marker takes.
-const MAX_TICK: i64 = 1 << 40;
+pub(crate) const MAX_TICK: i64 = 1 << 40;
 
 /// The loop range commands' sequence (slice s88 Task 10).
 const LOOP_SEQ: ParamSpec = opt_id_param("seq", "The sequence (default: the shown one).");
@@ -2560,6 +2674,46 @@ const NEW_TRACK_PARAMS: &[ParamSpec] = &[
 const TRACK_PARAMS: &[ParamSpec] = &[
     opt_id_param("seq", "The sequence (default: the selected one)."),
     opt_id_param("lane", "The track (default: the selection's first track)."),
+];
+
+/// A yes to Bounce in Place's question.
+const WITHOUT_MISSING: ParamSpec = ParamSpec {
+    name: "without_missing",
+    kind: ParamKind::Flag,
+    required: false,
+    help: "Bounce even when a plug-in or an audio file is missing, without it (answers the dialog).",
+};
+
+const BOUNCE_IN_PLACE_DIALOGS: &[DialogSpec] = &[DialogSpec {
+    name: "Bounce in Place",
+    when: "a plug-in or an audio file that would be heard is missing",
+    always: false,
+    answered_by: &["without_missing"],
+}];
+
+/// `track.bounce_in_place`.
+const TRACK_BOUNCE_PARAMS: &[ParamSpec] = &[
+    opt_id_param("seq", "The sequence (default: the selected one)."),
+    opt_id_param("lane", "The track (default: the selected tracks)."),
+    ParamSpec {
+        name: "lanes",
+        kind: ParamKind::Text,
+        required: false,
+        help: "Several tracks' IDs in place of `lane`, comma-separated: 1 to 64, each once.",
+    },
+    WITHOUT_MISSING,
+];
+
+/// `region.bounce_in_place`.
+const REGION_BOUNCE_PARAMS: &[ParamSpec] = &[
+    opt_id_param("seq", "The sequence (default: the selected one)."),
+    ParamSpec {
+        name: "events",
+        kind: ParamKind::Text,
+        required: false,
+        help: "The IDs of regions and references, on any tracks, comma-separated: 1 to 64, each once (default: the selected ones).",
+    },
+    WITHOUT_MISSING,
 ];
 
 /// `drum.add_row` (gap slice Task 12): the menu form names nothing; Co-Producer
@@ -3104,13 +3258,25 @@ const TRACK_FLAGS_PARAMS: &[ParamSpec] = &[
         name: "mute",
         kind: ParamKind::Flag,
         required: false,
-        help: "Mute (true) or unmute (false) the track. At least one of mute and solo is required.",
+        help: "Mute (true) or unmute (false) the track. At least one flag is required.",
     },
     ParamSpec {
         name: "solo",
         kind: ParamKind::Flag,
         required: false,
-        help: "Solo (true) or unsolo (false) the track. At least one of mute and solo is required.",
+        help: "Solo (true) or unsolo (false) the track. At least one flag is required.",
+    },
+    ParamSpec {
+        name: "hidden",
+        kind: ParamKind::Flag,
+        required: false,
+        help: "Hide (true) or show (false) the track. A hidden track still plays.",
+    },
+    ParamSpec {
+        name: "locked",
+        kind: ParamKind::Flag,
+        required: false,
+        help: "Lock (true) or unlock (false) the track: what is on a locked track cannot be changed. Unlocking always asks the user.",
     },
 ];
 
@@ -3304,7 +3470,7 @@ const REGION_TRIM_PARAMS: &[ParamSpec] = &[
             max: i64::MAX / 2,
         },
         required: false,
-        help: "A MIDI region: where it starts, in ticks (15360 per quarter note; with length_ticks). Its notes stay where they are; those outside are hidden, not deleted.",
+        help: "A MIDI region: where it starts, in ticks (15360 per quarter note; with length_ticks). Its notes stay where they are; those outside are hidden, not deleted. Making it longer again does not bring them back: what an edge hid or cut is removed when that edge moves out (undo restores it).",
     },
     ParamSpec {
         name: "length_ticks",
@@ -3387,7 +3553,7 @@ const REGION_JOIN_PARAMS: &[ParamSpec] = &[ParamSpec {
     name: "events",
     kind: ParamKind::Text,
     required: true,
-    help: "MIDI region event ids (state.get regions), comma-separated: 2 to 64, each once, all on one track and take and none looped. They become one region, the earliest, from the earliest start to the latest end; regions between them that are not named stay as they are.",
+    help: "MIDI region event ids (state.get regions), comma-separated: 2 to 64, each once, all on one track and take and none looped. They become one region, the earliest, from the earliest start to the latest end, and play as they did: notes a trim hid stay silent. Regions between them that are not named stay as they are.",
 }];
 
 /// The most bars `region.create` makes one region.
@@ -4563,6 +4729,16 @@ pub const COMMANDS: &[CommandSpec] = &[
         Some("⌘5"),
         true,
     ),
+    CommandSpec {
+        yields: true,
+        ..key_only(cmd(
+            "editors.step_editor",
+            "Editors",
+            "Step Editor",
+            Some("⌘6"),
+            true,
+        ))
+    },
     cmd(
         "editors.piano_roll_window",
         "Editors",
@@ -4591,6 +4767,16 @@ pub const COMMANDS: &[CommandSpec] = &[
         Some("⌥⌘4"),
         true,
     ),
+    CommandSpec {
+        yields: true,
+        ..key_only(cmd(
+            "editors.step_editor_window",
+            "Editors",
+            "Open Step Editor in Window",
+            Some("⌥⌘6"),
+            true,
+        ))
+    },
     cmd(
         "editors.close_detail",
         "Editors",
@@ -5042,6 +5228,10 @@ pub const COMMANDS: &[CommandSpec] = &[
         )
     },
     CommandSpec {
+        class: Class::Change,
+        ..cmd("transport.tap_tempo", "Transport", "Tap Tempo", None, true)
+    },
+    CommandSpec {
         params: ON,
         ..cmd("transport.overdub", "Transport", "Overdub", Some("O"), true)
     },
@@ -5321,6 +5511,19 @@ pub const COMMANDS: &[CommandSpec] = &[
         class: Class::Change,
         params: REGION_MUTE_PARAMS,
         ..key_only(cmd("region.mute", "Region", "Mute Region", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: REGION_BOUNCE_PARAMS,
+        dialogs: BOUNCE_IN_PLACE_DIALOGS,
+        help: "Puts what the regions sound like on a new track, as audio, and mutes them. Co-Producer puts it last in a plan: the new track comes later, so it deletes or changes the old one in a new request. Normalize, Import MIDI File, Loop to Track and what converts or relinks media go in a request before it.",
+        ..key_only(cmd(
+            "region.bounce_in_place",
+            "Region",
+            "Bounce in Place",
+            None,
+            true,
+        ))
     },
     CommandSpec {
         class: Class::Change,
@@ -5839,6 +6042,19 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         class: Class::Change,
+        params: TRACK_BOUNCE_PARAMS,
+        dialogs: BOUNCE_IN_PLACE_DIALOGS,
+        help: "Puts what the track sounds like on a new track, as audio, and mutes the old one. Co-Producer puts it last in a plan: the new track comes later, so it deletes or changes the old one in a new request. Normalize, Import MIDI File, Loop to Track and what converts or relinks media go in a request before it.",
+        ..cmd(
+            "track.bounce_in_place",
+            "Track",
+            "Bounce in Place",
+            None,
+            true,
+        )
+    },
+    CommandSpec {
+        class: Class::Change,
         ..cmd(
             "track.select_previous",
             "Track",
@@ -5856,6 +6072,25 @@ pub const COMMANDS: &[CommandSpec] = &[
             Some("↓"),
             true,
         )
+    },
+    // Hiding and locking tracks: offered with `track_flags::OFFERED`.
+    CommandSpec {
+        class: Class::Change,
+        ..cmd("track.hide", "Track", "Hide Track", None, true)
+    },
+    CommandSpec {
+        class: Class::Change,
+        ..cmd(
+            "track.show_all_hidden",
+            "Track",
+            "Show All Hidden Tracks",
+            None,
+            true,
+        )
+    },
+    CommandSpec {
+        class: Class::Change,
+        ..cmd("track.lock", "Track", "Lock Track", None, true)
     },
     // Plan 8b Ruling 1: the composer's act alone, so refused to Co-Producer.
     CommandSpec {
@@ -5894,6 +6129,18 @@ pub const COMMANDS: &[CommandSpec] = &[
             "plugins.show_panels",
             "Settings",
             "Show Plug-in Panels",
+            None,
+            false,
+        ))
+    },
+    CommandSpec {
+        class: Class::Read,
+        params: SHOW_PRESETS_FOLDER_PARAMS,
+        help: "Shows the folder with your own plug-in presets in the file manager.",
+        ..key_only(cmd(
+            "plugins.show_presets_folder",
+            "Settings",
+            "Show Presets Folder",
             None,
             false,
         ))
@@ -6374,7 +6621,41 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         class: Class::Change,
         params: MIXER_LOAD_PRESET_PARAMS,
+        help: "Loads a factory preset or one of your own into a plug-in, as one undo step.",
         ..key_only(cmd("mixer.load_preset", "Mixer", "Load Preset", None, true))
+    },
+    CommandSpec {
+        class: Class::Add,
+        params: SAVE_PRESET_PARAMS,
+        dialogs: PRESET_DIALOGS[0],
+        help: "Saves a plug-in's sound as a preset of your own. The preset is kept with the app, not in the song: it stays when the song or a request is undone.",
+        ..key_only(cmd("mixer.save_preset", "Mixer", "Save Preset", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: RENAME_PRESET_PARAMS,
+        dialogs: PRESET_DIALOGS[1],
+        help: "Renames one of your own presets. Undo does not bring the old name back.",
+        ..key_only(cmd(
+            "mixer.rename_preset",
+            "Mixer",
+            "Rename Preset",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Remove,
+        params: DELETE_PRESET_PARAMS,
+        dialogs: PRESET_DIALOGS[2],
+        help: "Moves one of your own presets to the Trash.",
+        ..key_only(cmd(
+            "mixer.delete_preset",
+            "Mixer",
+            "Delete Preset",
+            None,
+            true,
+        ))
     },
     CommandSpec {
         class: Class::Remove,
@@ -6602,7 +6883,523 @@ pub const COMMANDS: &[CommandSpec] = &[
         None,
         false,
     )),
+    // The looper (looper design, "Commands").
+    CommandSpec {
+        class: Class::Outward,
+        params: looper::PRESS,
+        help: "Loop 1's button: records it, ends the recording, adds a layer or plays it.",
+        ..key_only(cmd("looper.loop_1", "Looper", "Loop 1", None, true))
+    },
+    CommandSpec {
+        class: Class::Outward,
+        params: looper::PRESS,
+        help: "Loop 2's button, as Loop 1's.",
+        ..key_only(cmd("looper.loop_2", "Looper", "Loop 2", None, true))
+    },
+    CommandSpec {
+        class: Class::Outward,
+        params: looper::PRESS,
+        help: "Stops both loops.",
+        ..key_only(cmd("looper.stop", "Looper", "Stop Loops", None, true))
+    },
+    CommandSpec {
+        class: Class::Remove,
+        params: looper::ONE_LOOP,
+        ..key_only(cmd("looper.clear", "Looper", "Clear Loop", None, true))
+    },
+    CommandSpec {
+        class: Class::Remove,
+        params: looper::PRESS,
+        ..key_only(cmd(
+            "looper.clear_all",
+            "Looper",
+            "Clear Both Loops",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: looper::ONE_LOOP,
+        help: "Takes back the loop's newest layer.",
+        ..key_only(cmd("looper.undo_layer", "Looper", "Undo Layer", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: looper::ONE_LOOP,
+        help: "Brings back the layer that was undone last.",
+        ..key_only(cmd("looper.redo_layer", "Looper", "Redo Layer", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: looper::ONE_LOOP,
+        help: "Turns Reverse on or off.",
+        ..key_only(cmd("looper.reverse", "Looper", "Reverse Loop", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: looper::ONE_LOOP,
+        help: "Turns half speed on or off.",
+        ..key_only(cmd("looper.half", "Looper", "Half Speed", None, true))
+    },
+    CommandSpec {
+        class: Class::Add,
+        params: looper::TO_TRACK,
+        help: "Puts the loop on a new track.",
+        ..key_only(cmd(
+            "looper.to_track",
+            "Looper",
+            "Loop to Track",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: looper::SET_LENGTH,
+        help: "The length of a loop that is empty.",
+        ..key_only(cmd(
+            "looper.set_length",
+            "Looper",
+            "Set Loop Length",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: looper::SET_LEVEL,
+        ..key_only(cmd(
+            "looper.set_level",
+            "Looper",
+            "Set Loop Level",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: looper::SET_OPTION,
+        ..key_only(cmd(
+            "looper.set_option",
+            "Looper",
+            "Set Looper Option",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: looper::SET_OUTPUT,
+        help: "Where the loop goes: on through its channel, to Master or to a bus.",
+        ..key_only(cmd(
+            "looper.set_output",
+            "Looper",
+            "Set Loop Output",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: looper::ONE_LOOP,
+        help: "Sends the loop to the next output of its menu.",
+        ..key_only(cmd(
+            "looper.next_output",
+            "Looper",
+            "Next Loop Output",
+            None,
+            true,
+        ))
+    },
+    // Patterns (step sequencer design, "Commands").
+    CommandSpec {
+        class: Class::Read,
+        params: pattern::ONE_REGION,
+        help: "A pattern's name, swing and rows, each with its steps as pattern.set_steps takes them, and after how many beats the rows start together again.",
+        ..key_only(cmd("pattern.get", "Pattern", "Show Pattern", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::CREATE,
+        help: "A region with an empty pattern: the track's drum rows, or kick, snare and hi-hat, with 16 steps each.",
+        ..key_only(cmd(
+            "pattern.create",
+            "Pattern",
+            "Create Pattern",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::SET_STEPS,
+        help: "Gives a row's steps, all at once.",
+        ..key_only(cmd(
+            "pattern.set_steps",
+            "Pattern",
+            "Change Steps",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::SET_ROW,
+        help: "A row's name, note, steps, step size, hit length and mute.",
+        ..key_only(cmd("pattern.set_row", "Pattern", "Change Row", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::ADD_ROW,
+        help: "Adds an empty row of 16 steps at the end of the pattern.",
+        ..key_only(cmd("pattern.add_row", "Pattern", "Add Row", None, true))
+    },
+    CommandSpec {
+        class: Class::Remove,
+        params: pattern::ONE_ROW,
+        help: "Removes a row and its hits; the last row stays.",
+        ..key_only(cmd(
+            "pattern.remove_row",
+            "Pattern",
+            "Remove Row",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::ONE_ROW,
+        help: "Moves a row one place up.",
+        ..key_only(cmd("pattern.row_up", "Pattern", "Move Row Up", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::ONE_ROW,
+        help: "Moves a row one place down.",
+        ..key_only(cmd(
+            "pattern.row_down",
+            "Pattern",
+            "Move Row Down",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::SPREAD,
+        help: "Places a number of hits in a row as evenly as they go.",
+        ..key_only(cmd("pattern.spread", "Pattern", "Spread Hits", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::TURN,
+        help: "Moves a row's steps earlier or later, round the row.",
+        ..key_only(cmd("pattern.turn", "Pattern", "Turn Row", None, true))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::SET_SWING,
+        help: "How late the off-beat sixteenths of the pattern play.",
+        ..key_only(cmd(
+            "pattern.set_swing",
+            "Pattern",
+            "Change Swing",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::ONE_REGION,
+        help: "Makes the pattern an ordinary MIDI region with the notes it plays.",
+        ..key_only(cmd(
+            "pattern.to_notes",
+            "Pattern",
+            "Convert to Notes",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Change,
+        params: pattern::FROM_NOTES,
+        help: "Makes a MIDI region's notes a pattern; the preview says what has to move. Notes hidden by the region's edges are removed.",
+        ..key_only(cmd(
+            "pattern.from_notes",
+            "Pattern",
+            "Make Pattern",
+            None,
+            true,
+        ))
+    },
+    // What the Step Editor does with the selected step and row.
+    CommandSpec {
+        class: Class::Read,
+        params: pattern::SELECT,
+        help: "Selects a row and a step in the Step Editor, and opens the pattern there if it is not open.",
+        ..key_only(cmd("pattern.select", "Pattern", "Select Step", None, true))
+    },
+    CommandSpec {
+        class: Class::Read,
+        help: "Selects the row below in the Step Editor.",
+        ..editor_key(
+            "↓",
+            cmd("pattern.next_row", "Pattern", "Next Row", None, true),
+        )
+    },
+    CommandSpec {
+        class: Class::Read,
+        help: "Selects the row above in the Step Editor.",
+        ..editor_key(
+            "↑",
+            cmd(
+                "pattern.previous_row",
+                "Pattern",
+                "Previous Row",
+                None,
+                true,
+            ),
+        )
+    },
+    CommandSpec {
+        class: Class::Read,
+        help: "Selects the next step of the row, from the last one the first.",
+        ..editor_key(
+            "→",
+            cmd("pattern.next_step", "Pattern", "Next Step", None, true),
+        )
+    },
+    CommandSpec {
+        class: Class::Read,
+        help: "Selects the step before, from the first one the last.",
+        ..editor_key(
+            "←",
+            cmd(
+                "pattern.previous_step",
+                "Pattern",
+                "Previous Step",
+                None,
+                true,
+            ),
+        )
+    },
+    CommandSpec {
+        class: Class::Read,
+        help: "Shows the pattern's next bar in the Step Editor.",
+        ..key_only(cmd("pattern.next_bar", "Pattern", "Next Bar", None, true))
+    },
+    CommandSpec {
+        class: Class::Read,
+        help: "Shows the pattern's bar before in the Step Editor.",
+        ..key_only(cmd(
+            "pattern.previous_bar",
+            "Pattern",
+            "Previous Bar",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        class: Class::Read,
+        params: pattern::SHOW_REPEATS,
+        help: "Shows the selected row's repeats under the steps instead of its velocity.",
+        ..key_only(cmd(
+            "pattern.show_repeats",
+            "Pattern",
+            "Show Repeats",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        help: "Turns the selected step on or off.",
+        ..editor_key(
+            "Return",
+            cmd("pattern.toggle_step", "Pattern", "Toggle Step", None, true),
+        )
+    },
+    CommandSpec {
+        help: "Makes the selected step louder by 5.",
+        ..editor_key(
+            "⇧↑",
+            cmd("pattern.velocity_up", "Pattern", "Velocity Up", None, true),
+        )
+    },
+    CommandSpec {
+        help: "Makes the selected step softer by 5.",
+        ..editor_key(
+            "⇧↓",
+            cmd(
+                "pattern.velocity_down",
+                "Pattern",
+                "Velocity Down",
+                None,
+                true,
+            ),
+        )
+    },
+    CommandSpec {
+        help: "Gives the selected step one more repeat, up to 8.",
+        ..editor_key(
+            "⇧→",
+            cmd("pattern.repeats_up", "Pattern", "More Repeats", None, true),
+        )
+    },
+    CommandSpec {
+        help: "Gives the selected step one repeat less.",
+        ..editor_key(
+            "⇧←",
+            cmd(
+                "pattern.repeats_down",
+                "Pattern",
+                "Fewer Repeats",
+                None,
+                true,
+            ),
+        )
+    },
+    CommandSpec {
+        help: "Gives the selected row one step more, up to 64.",
+        ..key_only(cmd("pattern.longer", "Pattern", "Longer Row", None, true))
+    },
+    CommandSpec {
+        help: "Takes the selected row's last step away.",
+        ..key_only(cmd("pattern.shorter", "Pattern", "Shorter Row", None, true))
+    },
+    CommandSpec {
+        help: "Gives the selected row the next step size, from the shortest the longest.",
+        ..key_only(cmd(
+            "pattern.next_size",
+            "Pattern",
+            "Next Step Size",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        params: pattern::RENAME_ROW,
+        dialogs: &[DialogSpec {
+            name: "Rename Row",
+            when: "always",
+            always: true,
+            answered_by: &["name"],
+        }],
+        help: "Names the selected row.",
+        ..key_only(cmd(
+            "pattern.rename_row",
+            "Pattern",
+            "Rename Row",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        params: pattern::CHANGE_NOTE,
+        dialogs: &[DialogSpec {
+            name: "Change Note",
+            when: "always",
+            always: true,
+            answered_by: &["note"],
+        }],
+        help: "Changes the note the selected row plays.",
+        ..key_only(cmd(
+            "pattern.change_note",
+            "Pattern",
+            "Change Note",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        params: pattern::HIT_LENGTH,
+        dialogs: &[DialogSpec {
+            name: "Hit Length",
+            when: "always",
+            always: true,
+            answered_by: &["percent"],
+        }],
+        help: "Changes how long the selected row's hits are.",
+        ..key_only(cmd(
+            "pattern.hit_length",
+            "Pattern",
+            "Hit Length",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        help: "Mutes the selected row, or lets it play again.",
+        ..key_only(cmd("pattern.mute_row", "Pattern", "Mute Row", None, true))
+    },
+    CommandSpec {
+        help: "One hit less for Spread Hits to place in the selected row.",
+        ..key_only(cmd(
+            "pattern.fewer_hits",
+            "Pattern",
+            "Fewer Hits",
+            None,
+            true,
+        ))
+    },
+    CommandSpec {
+        help: "One hit more for Spread Hits to place in the selected row.",
+        ..key_only(cmd("pattern.more_hits", "Pattern", "More Hits", None, true))
+    },
+    CommandSpec {
+        help: "One percent more swing, up to 75.",
+        ..key_only(cmd("pattern.swing_up", "Pattern", "More Swing", None, true))
+    },
+    CommandSpec {
+        help: "One percent less swing, down to 50.",
+        ..key_only(cmd(
+            "pattern.swing_down",
+            "Pattern",
+            "Less Swing",
+            None,
+            true,
+        ))
+    },
+    pad_step("pattern.step_1", "Step 1"),
+    pad_step("pattern.step_2", "Step 2"),
+    pad_step("pattern.step_3", "Step 3"),
+    pad_step("pattern.step_4", "Step 4"),
+    pad_step("pattern.step_5", "Step 5"),
+    pad_step("pattern.step_6", "Step 6"),
+    pad_step("pattern.step_7", "Step 7"),
+    pad_step("pattern.step_8", "Step 8"),
+    pad_step("pattern.step_9", "Step 9"),
+    pad_step("pattern.step_10", "Step 10"),
+    pad_step("pattern.step_11", "Step 11"),
+    pad_step("pattern.step_12", "Step 12"),
+    pad_step("pattern.step_13", "Step 13"),
+    pad_step("pattern.step_14", "Step 14"),
+    pad_step("pattern.step_15", "Step 15"),
+    pad_step("pattern.step_16", "Step 16"),
 ];
+
+/// What the song holds of the features the app does not offer yet: their
+/// commands and manual pages show beside it only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InSong {
+    /// It has a pattern.
+    pub pattern: bool,
+}
+
+impl InSong {
+    /// Every one of them.
+    pub const ALL: InSong = InSong { pattern: true };
+
+    /// Whether lists leave command `id` out.
+    pub fn hides(self, id: &str) -> bool {
+        crate::track_flags::is_hidden(id) || pattern::is_hidden(id, self.pattern)
+    }
+
+    /// Whether a key or a button may be given command `id`.
+    pub fn offers_key(self, id: &str) -> bool {
+        !self.hides(id) && !pattern::needs_targets(id)
+    }
+}
 
 /// The command with `id`.
 pub fn find(id: &str) -> Option<&'static CommandSpec> {
@@ -6728,8 +7525,23 @@ pub fn validate_args(
             _ => return Err(p.error("give `start` and `end` together, or neither")),
         }
     }
+    if matches!(spec.id, "track.bounce_in_place" | "region.bounce_in_place") {
+        for name in ["lanes", "events"] {
+            if let Some(t) = text_arg(&out, name) {
+                id_text_list(t, crate::co_producer::MAX_IDS)
+                    .map_err(|m| p.error(format!("`{name}`: {m}")))?;
+            }
+        }
+        if int_arg(&out, "lane").is_some() && text_arg(&out, "lanes").is_some() {
+            return Err(p.error("give `lane` or `lanes`, not both"));
+        }
+    }
     chore_rules(&p, spec.id, &mut out)?;
     creative_rules(&p, spec.id, &out)?;
+    let wrong = looper::problem(spec.id, &out).or_else(|| pattern::problem(spec.id, &out));
+    if let Some(m) = wrong {
+        return Err(p.error(m));
+    }
     for d in spec.dialogs.iter().filter(|d| d.always) {
         if !d.answered_by.iter().any(|a| p.has(a)) {
             return Err(ControlError::dialog(d.name, d.answered_by));
@@ -6754,7 +7566,8 @@ fn help_rules(p: &Params, id: &str, out: &[(String, ArgValue)]) -> Result<(), Co
     };
     match id {
         "help.show" | "keys.edit" => {
-            if let Some(c) = text("command").filter(|c| find(c).is_none()) {
+            let unknown = |c: &&str| find(c).is_none() || crate::track_flags::is_hidden(c);
+            if let Some(c) = text("command").filter(unknown) {
                 return Err(p.error(format!("no command \"{c}\" (see commands.list)")));
             }
         }

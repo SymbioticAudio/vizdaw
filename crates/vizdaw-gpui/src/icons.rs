@@ -44,6 +44,19 @@ impl Face<'_> {
 /// An SVG and its key in the window's atlas.
 pub(crate) type Svg = (SharedString, Arc<[u8]>);
 
+/// What the Step Editor shows until its own icons are drawn: words, and
+/// the nearest icon there is. An icon that comes goes in here, and
+/// nowhere else.
+pub(crate) mod steps {
+    use super::{AppIcon, Face};
+
+    /// Over "No pattern here".
+    pub const EDITOR: AppIcon = AppIcon::DrumGrid;
+    pub const SPREAD: Face = Face::Text("Spread");
+    pub const TURN: Face = Face::Text("Turn");
+    pub const REPEATS: Face = Face::Text("Repeats");
+}
+
 thread_local! {
     /// What [`svg_for`] answered, by icon, size (its bits) and theme.
     static SVGS: RefCell<HashMap<(AppIcon, u32, usize), Svg>> = RefCell::default();

@@ -173,6 +173,10 @@ pub(crate) fn holder_now() -> u64 {
     HOLDER.load(Ordering::Relaxed)
 }
 static FORCE_OFFLINE: AtomicBool = AtomicBool::new(false);
+/// The session that an engine was last readied for: another one's loopers
+/// are stopped when that gets the engine back. 0: none, or one whose
+/// loopers do not know of it yet.
+static LAST_OWNER: AtomicU64 = AtomicU64::new(0);
 /// Engine loads made by the host (test hook counter).
 static LOADS: AtomicU64 = AtomicU64::new(0);
 static HOSTS_CREATED: AtomicU64 = AtomicU64::new(0);
@@ -1698,6 +1702,16 @@ pub fn debug_hold_offline(on: bool) {
     OFFLINE_HOLD.store(on, Ordering::Relaxed);
 }
 
+/// Whether the built-in synth sounds in the next offline engine.
+static OFFLINE_TONE: AtomicBool = AtomicBool::new(false);
+
+/// Has the built-in synth play a test tone from the next offline engine on,
+/// or not (test hook); it is silent offline.
+#[cfg(feature = "test-hooks")]
+pub fn debug_offline_tone(on: bool) {
+    OFFLINE_TONE.store(on, Ordering::Relaxed);
+}
+
 /// A live-like device the offline backend plays (test hook, plan 5e-1
 /// Task 12 review I1): its I/O buffer and output latency in frames. The
 /// driver then renders a buffer ahead of real time, blocks are heard the
@@ -1726,6 +1740,8 @@ pub(crate) fn offline_clock_ns() -> Option<u64> {
 
 /// Renders an offline backend in real time on its own thread.
 struct OfflineDriver {
+    /// How many frames ahead of what is due it renders.
+    ahead: u32,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -1789,6 +1805,7 @@ impl OfflineDriver {
             })?;
         Ok((
             OfflineDriver {
+                ahead: device.map_or(0, |d| d.0),
                 stop,
                 thread: Some(thread),
             },
@@ -1807,8 +1824,8 @@ impl Drop for OfflineDriver {
 }
 
 enum Output {
-    /// Held for its `Drop`, which stops the render thread.
-    Offline(#[allow(dead_code)] OfflineDriver),
+    /// Its `Drop` stops the render thread.
+    Offline(OfflineDriver),
     /// The device, shared with the input thread while it reopens it
     /// without the host lock (plan 5d-1 Ruling 13).
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -2246,6 +2263,9 @@ impl Host {
             let (input, delay) = offline_choice();
             let synth = delay.map(FakeSynth::new);
             let mut sinks = OfflineSinks::new(1 << 16);
+            if OFFLINE_TONE.load(Ordering::Relaxed) {
+                sinks = sinks.with_tone();
+            }
             if let Some(s) = &synth {
                 sinks = sinks.with_fake_synth(s);
             }
@@ -2728,6 +2748,14 @@ impl Host {
     fn attach(&mut self, owner: u64, plugins: Option<&mut PluginHost>) -> bool {
         let mut restarted = false;
         let block = self.engine.block_frames();
+        // Before anything of it is activated.
+        if LAST_OWNER.load(Ordering::Relaxed) != owner {
+            if let Some(p) = plugins.as_deref() {
+                p.rest_loopers();
+            }
+            let told = if plugins.is_some() { owner } else { 0 };
+            LAST_OWNER.store(told, Ordering::Relaxed);
+        }
         if self.factory_owner != owner {
             match plugins.as_deref() {
                 Some(p) => {
@@ -2768,6 +2796,28 @@ impl Host {
         restarted
     }
 
+    /// Tells the engine how late the device's sound comes in and goes out.
+    fn tell_delays(&self) {
+        self.engine.set_input_trim(crate::record::latency_trim());
+        self.engine.set_output_delay(self.output_delay());
+    }
+
+    /// How many frames after the first of a block goes out what is played
+    /// then can be in one: the device renders so far ahead of what is heard.
+    /// Up to a buffer more goes by until the next block begins; that is not
+    /// the same each time and not in this.
+    fn output_delay(&self) -> u32 {
+        let latency = self.inputs.output_latency_frames;
+        match &self.output {
+            Output::Offline(driver) => latency.saturating_add(driver.ahead),
+            // There the latency has the buffer in it.
+            #[cfg(windows)]
+            Output::Hal(_) => latency,
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Output::Hal(_) => latency.saturating_add(self.inputs.buffer_frames),
+        }
+    }
+
     fn load(
         &mut self,
         owner: u64,
@@ -2784,6 +2834,8 @@ impl Host {
         // Ruling 3).
         self.engine
             .set_automation_suspended(crate::automation::suspended());
+        // Before the graph, whose first block already uses it.
+        self.tell_delays();
         let report = self.engine.load(doc, seq)?;
         // The live engine alone clicks (Ruling 19): a bounce or an export
         // builds its own engine and never sends this.
@@ -3403,6 +3455,10 @@ fn claim_host(
         reap_retired();
     }
     let project = project_rate(doc);
+    if lock_host().is_none() {
+        // The loops stopped with the last engine, and nobody goes on with it.
+        LAST_OWNER.store(0, Ordering::Relaxed);
+    }
     let mut slot = loop {
         let mut slot = lock_host();
         if let Some(h) = slot.as_mut() {
@@ -4083,6 +4139,9 @@ pub fn service(owner: u64, doc: &Document, plugins: &mut PluginHost) -> IdleRepo
     let mut slot = lock_host();
     match slot.as_mut() {
         Some(h) if h.owner == owner && h.factory_owner == owner => {
+            // A changed Latency trim or device reaches the plug-ins that use
+            // it.
+            h.tell_delays();
             h.plugins_in_engine |= has_slots(doc);
             match plugins.service(&mut h.engine, doc, h.seq) {
                 Ok(r) => {
@@ -4602,6 +4661,16 @@ pub fn heard(owner: u64, t: core_model::automation::AutomationTarget) -> Option<
         .value(dest)
 }
 
+/// What automation holds the controls of `owner`'s engine at, when `owner`
+/// holds it.
+pub fn overrides(owner: u64) -> Option<Arc<core_engine::graph::OverrideSnapshot>> {
+    lock_host()
+        .as_ref()
+        .filter(|h| h.owner == owner)?
+        .engine
+        .overrides()
+}
+
 /// The gestures `owner`'s engine dropped so far (pre-flight M10), when it
 /// holds it.
 pub fn gestures_dropped(owner: u64) -> Option<u64> {
@@ -4829,6 +4898,103 @@ mod tests {
         );
         // Plan 5d-1 Ruling 9: both latencies and a buffer each way.
         assert_eq!(InputInfo::of(&info).round_trip_frames(), 40 + 60 + 2 * 256);
+    }
+
+    /// Keeps the input and the output delay of every block it renders.
+    struct Delays(Arc<Mutex<Vec<(i64, u32)>>>);
+
+    impl core_engine::graph::EffectNode for Delays {
+        fn latency(&self) -> u32 {
+            0
+        }
+        fn process(
+            &mut self,
+            _: u32,
+            _: &mut core_engine::backend::StereoBuf,
+            _: Option<&core_engine::backend::StereoBuf>,
+        ) -> core_engine::graph::ProcessStatus {
+            core_engine::graph::ProcessStatus::Ok
+        }
+        fn reset(&mut self) {}
+        fn process_block(
+            &mut self,
+            _: u32,
+            _: &mut core_engine::backend::StereoBuf,
+            _: Option<&core_engine::backend::StereoBuf>,
+            info: &core_engine::backend::BlockInfo,
+        ) -> core_engine::graph::ProcessStatus {
+            lock(&self.0).push((info.input_delay, info.output_delay));
+            core_engine::graph::ProcessStatus::Ok
+        }
+    }
+
+    struct DelaysFactory(Arc<Mutex<Vec<(i64, u32)>>>);
+
+    impl core_engine::graph::InsertFactory for DelaysFactory {
+        fn make(
+            &mut self,
+            _: &core_model::mixer::PluginSlot,
+            _: f64,
+            _: u32,
+        ) -> Result<Box<dyn core_engine::graph::EffectNode>, String> {
+            Ok(Box::new(Delays(Arc::clone(&self.0))))
+        }
+    }
+
+    /// The Latency trim, and how late the device plays, reach plug-ins: with
+    /// the first block after a load, and at the next idle step once they are
+    /// changed.
+    #[test]
+    fn the_latency_trim_and_the_output_delay_reach_the_plug_ins() {
+        struct Untrim;
+        impl Drop for Untrim {
+            fn drop(&mut self) {
+                crate::record::set_record_latency_trim(0);
+            }
+        }
+        let _untrim = Untrim;
+        const OWNER: u64 = u64::MAX - 6;
+        let mut b = core_engine::fixtures::Builder::new();
+        let (seq, _) = b.sequence("S", "Part", None).unwrap();
+        let bus = b.bus("Bus").unwrap();
+        b.insert(bus, core_engine::graph::TestInserts::plugin("delays"))
+            .unwrap();
+        let doc = b.finish();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (mut engine, renderer) =
+            Engine::new(EngineConfig::new(48_000.0), Box::new(OfflineSinks::new(64))).unwrap();
+        engine.set_insert_factory(Box::new(DelaysFactory(Arc::clone(&seen))));
+        let input = Some(FakeInput::Loopback(2000));
+        let (mut driver, inputs) = OfflineDriver::start(renderer, 48_000.0, input, None).unwrap();
+        // As one that renders a buffer of 256 frames ahead.
+        driver.ahead = 256;
+        let out = Output::Offline(driver);
+        let mut host = Host::new(engine, out, OFFLINE_DEVICE, 48_000.0, None);
+        host.inputs = inputs;
+        host.owner = OWNER;
+        host.factory_owner = OWNER;
+        host.seq = seq;
+        let wait = |want: (i64, u32)| {
+            let until = Instant::now() + Duration::from_secs(20);
+            while !lock(&seen).contains(&want) {
+                assert!(Instant::now() < until, "no {want:?}: {:?}", lock(&seen));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        crate::record::set_record_latency_trim(300);
+        host.load(OWNER, &doc, seq, false).unwrap();
+        // Half of the loopback is the output's.
+        let first = (1700, 1256);
+        wait(first);
+        assert!(lock(&seen).iter().all(|d| *d == first), "from the first");
+        crate::record::set_record_latency_trim(-12);
+        host.inputs.output_latency_frames = 44;
+        let mut plugins = PluginHost::new(48_000.0, OFFLINE_BLOCK).unwrap();
+        *lock_host() = Some(host);
+        service(OWNER, &doc, &mut plugins);
+        wait((2012, 300));
+        let host = lock_host().take();
+        drop(host);
     }
 }
 

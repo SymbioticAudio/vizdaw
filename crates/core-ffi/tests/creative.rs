@@ -26,7 +26,7 @@ use vizdaw_ffi::co_producer::{CoProducerApproval, PlannedRow, PreviewRow, plan_o
 use vizdaw_ffi::control::{ControlArg, ControlResult, ControlValue, result_json};
 use vizdaw_ffi::creative::{
     CoProducerCurveRow, CoProducerNotesRow, ControllerRow, CurvePointRow, MAX_READ, NoteRow,
-    PerNoteRow, commands_for,
+    PatternPlaceRow, PerNoteRow, commands_for,
 };
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneEdit, SequenceEdit};
 use vizdaw_ffi::events::{PerNoteKindRow, PerNotePoint};
@@ -1169,6 +1169,7 @@ fn reads_change_nothing() {
             name: "Piano".into(),
             notes: want.clone(),
             controllers: vec![],
+            patterns: vec![],
             truncated: false,
         }
     );
@@ -1458,6 +1459,13 @@ fn creative_results_json() {
                 value: -8192,
                 channel: 2,
             }],
+            patterns: vec![PatternPlaceRow {
+                region: 9,
+                name: "Beat".into(),
+                tick: 0,
+                length: 61_440,
+                hits: 8,
+            }],
             truncated: true,
         },
     });
@@ -1471,6 +1479,9 @@ fn creative_results_json() {
             ],
             "controllers": [
                 {"tick": 0, "kind": "bend", "number": null, "value": -8192, "channel": 2},
+            ],
+            "patterns": [
+                {"region": 9, "name": "Beat", "tick": 0, "length": 61440, "hits": 8},
             ],
             "truncated": true,
         })

@@ -9,7 +9,6 @@ use vizdaw_ffi::JobKindRow;
 use vizdaw_ffi::snapshot::TransportState;
 
 use crate::document::DocumentModel;
-use crate::jobs::job_text;
 
 /// The transport fault of a stream that read audio too late.
 pub const UNDERRUN: &str = "stream-underrun";
@@ -22,6 +21,8 @@ pub enum ProjectBanner {
         id: u64,
         kind: JobKindRow,
         progress: f32,
+        /// [`DocumentModel::running_job_text`].
+        text: String,
     },
     /// Plug-ins loading: the `at`th of `total` now. It has no button.
     Plugins { at: u32, total: u32 },
@@ -60,7 +61,7 @@ impl ProjectBanner {
     /// problems' lines are joined by newlines, shown at most 3 lines).
     pub fn text(&self) -> String {
         match self {
-            Self::Job { kind, .. } => job_text(*kind).into(),
+            Self::Job { text, .. } => text.clone(),
             Self::Plugins { at, total } => format!("Loading plug-ins, {at} of {total}\u{2026}"),
             Self::Mismatched { count, label } => format!(
                 "{count} media file{} not in the project format ({label}) and stay silent.",
@@ -129,6 +130,7 @@ impl DocumentModel {
                 id: j.id,
                 kind: j.kind,
                 progress: j.progress,
+                text: self.running_job_text(j),
             })
             .collect();
         out.extend(

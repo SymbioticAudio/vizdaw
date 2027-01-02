@@ -128,6 +128,10 @@ impl EditorHost {
     /// the view paints it only for an open editor, so nothing to do here.
     pub fn hide(&self) {}
 
+    /// Our menus are drawn over the container, so it never hides for one:
+    /// nothing to do here.
+    pub fn take_keyboard(&self) {}
+
     /// The editor could not detach: the container leaves the window and
     /// stays alive.
     pub fn park(mut self) -> Parked {

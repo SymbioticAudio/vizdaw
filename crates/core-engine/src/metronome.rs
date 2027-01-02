@@ -10,10 +10,11 @@
 //! and every export never send it a [`ClickSpec`], so their renderers
 //! stay silent.
 
+use crate::backend::BlockInfo;
 use crate::count_in::{CLICK_SECONDS, click_sample};
 use crate::schedule::TempoTable;
 use core_model::meter::MeterMap;
-use core_model::time::Tick;
+use core_model::time::{PPQ, Tick};
 
 /// Ticks on either side of a run's ends searched for beats: more than a
 /// frame's worth at any tempo, so the frame test decides alone.
@@ -36,6 +37,17 @@ struct BeatSegment {
     anchor: i64,
     beat: i64,
     per_bar: u32,
+}
+
+/// A bar line and the meter from it on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bar {
+    /// Its tick.
+    pub tick: i64,
+    /// The meter's beat in ticks.
+    pub beat: i64,
+    /// Beats per bar.
+    pub per_bar: u16,
 }
 
 /// Per meter segment: start tick, end tick, beat ticks, beats per bar.
@@ -67,6 +79,58 @@ impl BeatGrid {
         }
         BeatGrid {
             segments: segments.into_boxed_slice(),
+        }
+    }
+
+    /// The bar line at or before `tick` (4/4 from tick 0 without a meter).
+    /// // RT
+    pub fn bar_at(&self, tick: i64) -> Bar {
+        let i = self.segments.partition_point(|s| s.to <= tick);
+        let (anchor, beat, per_bar) = self
+            .segments
+            .get(i)
+            .map_or((0, PPQ, 4), |s| (s.anchor, s.beat, s.per_bar));
+        let len = beat.saturating_mul(i64::from(per_bar)).max(1);
+        let bars = tick.saturating_sub(anchor).div_euclid(len);
+        Bar {
+            tick: anchor.saturating_add(bars.saturating_mul(len)),
+            beat,
+            per_bar: u16::try_from(per_bar).unwrap_or(u16::MAX),
+        }
+    }
+
+    /// The position of `frame` in ticks, not rounded, and its bar. On the
+    /// frame a bar line's click starts on it is that line, though the line
+    /// may be up to half a frame later. // RT
+    pub fn place(&self, tempo: &TempoTable, frame: u64) -> (f64, Bar) {
+        let tick = tempo.tick_at(frame);
+        let whole = tick.floor() as i64;
+        let next = self.bar_at(whole.saturating_add(SEARCH_TICKS));
+        if next.tick > whole && tempo.tick_to_frame(Tick(next.tick)) == frame {
+            return (next.tick as f64, next);
+        }
+        (tick, self.bar_at(whole))
+    }
+
+    /// `info` with the song's place, tempo and meter at `frame`, as an insert
+    /// that needs exact wraps is told them. // RT
+    pub(crate) fn told(
+        &self,
+        tempo: &TempoTable,
+        frame: u64,
+        sample_rate: f64,
+        info: BlockInfo,
+    ) -> BlockInfo {
+        let ppq = PPQ as f64;
+        let (tick, line) = self.place(tempo, frame);
+        BlockInfo {
+            frame,
+            beats: tick / ppq,
+            tempo_bpm: tempo.bpm_from(frame, sample_rate),
+            bar_start_beats: line.tick as f64 / ppq,
+            quarters_per_beat: line.beat as f64 / ppq,
+            beats_per_bar: line.per_bar,
+            ..info
         }
     }
 

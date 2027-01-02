@@ -14,6 +14,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use core_control::co_producer::always_asks;
 use core_control::registry::ArgValue;
 use core_control::{ControlError, ErrorCode};
 use serde_json::Value;
@@ -237,12 +238,7 @@ impl ApprovalSheetModel {
 
     /// The preview's items, at most 40, then "and N more" (`:175-179`).
     pub fn lines(&self) -> Vec<String> {
-        let all: Vec<String> = self
-            .pending
-            .items
-            .iter()
-            .map(|i| format!("{}: {}", i.thing, i.change))
-            .collect();
+        let all: Vec<String> = self.pending.items.iter().map(ChangeItemRow::line).collect();
         if all.len() <= Self::MAX_LINES {
             return all;
         }
@@ -368,8 +364,10 @@ pub fn active_wait(co: &CoProducer, doc: DocId) -> Option<&ApprovalWait> {
 /// Ruling 11's flow for an apply (`:677-703`): one sheet per document; a
 /// bad token or a preview that needs no yes runs at once with no approval
 /// (the session refuses or takes it); a standing approval for the caller
-/// runs it as standing; otherwise the sheet opens and the call waits. It
-/// reads the preview again and never takes the token.
+/// runs it as standing, unless the preview asks every time (it unlocks a
+/// track, or changes a locked one) or a command does ([`always_asks`]);
+/// otherwise the sheet opens and the call waits. It reads the preview again
+/// and never takes the token.
 #[allow(clippy::too_many_arguments)]
 pub fn approve(
     co: &mut CoProducer,
@@ -392,7 +390,9 @@ pub fn approve(
         _ => return Ok(Approve::Run(CoProducerApproval::None)),
     };
     let identity = identify(co, peer, client);
-    if identity.key().is_some()
+    if !preview.always_asks
+        && !plan.iter().any(|p| always_asks(&p.id))
+        && identity.key().is_some()
         && standing_approval_for(&identity, &co.settings.approvals.load()).is_some()
     {
         return Ok(Approve::Run(CoProducerApproval::Standing));

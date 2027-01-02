@@ -22,6 +22,7 @@ use crate::arrangement::bar_at;
 use crate::commands::{Ran, check_names, from_viz, ran};
 use crate::document::DocumentModel;
 use crate::editor::GESTURE_OPEN;
+use crate::hidden_tracks::left_out_text;
 use crate::relink::reason_text;
 use crate::song_notes::sentence;
 
@@ -43,6 +44,9 @@ pub const EMPTY_NAME: &str = "media.rename: the name is empty";
 pub const BAD_NAME: &str = "A media name cannot hold control characters.";
 /// The channel's words for the same refusal (Ruling 8).
 const BAD_NAME_PARAM: &str = "media.rename: a media name cannot hold control characters.";
+
+/// The status when only loops use an item: there is no region to select.
+pub const LOOPER_USES: &str = "A looper uses this item.";
 
 /// The pool's commands: the two windows and the two key-only edits.
 pub const MEDIA_POOL_COMMANDS: &[&str] = &[
@@ -115,6 +119,7 @@ pub fn origin_text(o: MediaOriginRow) -> &'static str {
         MediaOriginRow::Recorded => "Recorded",
         MediaOriginRow::Bounced => "Bounced",
         MediaOriginRow::ExternalEdit => "External Edit",
+        MediaOriginRow::Looped => "Looped",
     }
 }
 
@@ -351,16 +356,25 @@ pub fn delete_answered(doc: &mut DocumentModel, q: &DeleteQuestion) -> bool {
 }
 
 /// Selects the regions using `media` in the first sequence that has one,
-/// and shows that sequence (`M/MediaModel.swift:205-219`).
+/// and shows that sequence (`M/MediaModel.swift:205-219`). Those on hidden
+/// tracks are left out, and the status line says so.
 pub fn select_users(doc: &mut DocumentModel, media: u64) {
     let used = users(doc, media);
     let Some(first) = used.first() else {
-        doc.set_status(Some(NO_USERS.into()));
+        let rows = doc.media_rows();
+        let looped = rows.iter().any(|r| r.id == media && r.uses > 0);
+        let why = if looped { LOOPER_USES } else { NO_USERS };
+        doc.set_status(Some(why.into()));
         return;
     };
     let seq = first.seq;
     doc.select(Some(seq));
-    let mine: Vec<&MediaUseRow> = used.iter().filter(|u| u.seq == seq).collect();
+    let hidden: BTreeSet<u64> = doc.hidden_lanes().map(|l| l.id).collect();
+    let (away, mine): (Vec<&MediaUseRow>, Vec<_>) = used
+        .iter()
+        .filter(|u| u.seq == seq)
+        .partition(|u| hidden.contains(&u.lane));
+    let away: BTreeSet<u64> = away.iter().map(|u| u.lane).collect();
     let mut lanes: Vec<LaneRef> = Vec::new();
     for u in &mine {
         let l = LaneRef { seq, lane: u.lane };
@@ -373,6 +387,9 @@ pub fn select_users(doc: &mut DocumentModel, media: u64) {
         lanes,
         events: mine.iter().map(|u| u.event).collect(),
     });
+    if !away.is_empty() {
+        doc.set_status(Some(left_out_text(away.len())));
+    }
 }
 
 /// The pool's Import…: into the pool only, no regions

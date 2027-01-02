@@ -1,12 +1,16 @@
 //! Commands: every edit is a `Command` applied by the pure [`apply`].
 
 pub mod audio;
+pub mod bounce;
 pub mod drum;
 pub mod event;
 pub mod groups;
 pub mod lane;
+pub mod looper;
 pub mod media;
 pub mod mixer;
+pub(crate) mod new_audio_track;
+pub mod pattern;
 pub mod record;
 pub mod reference;
 pub mod region;
@@ -17,15 +21,20 @@ pub mod settings;
 pub(crate) mod strips;
 
 pub use audio::{AudioCmd, CrossfadeLength, FadeEdge};
+pub use bounce::{BounceCmd, BouncedTrack};
 pub use drum::DrumCmd;
-pub use event::{EVENTS_ON_AUDIO, EventCmd, NOTHING_TO_PASTE, PasteEvent, PasteTrack};
+pub use event::{
+    EVENTS_ON_AUDIO, EventCmd, NOTES_HIDDEN, NOTHING_TO_PASTE, PasteEvent, PasteTrack,
+};
 pub use groups::GroupCmd;
 pub use lane::LaneCmd;
-pub use media::{MediaCmd, MediaSwap};
+pub use looper::{LoopChange, LoopCopy, LoopTrack, LooperCmd, NewLoop};
+pub use media::{MediaCmd, MediaSwap, NewMedia};
 pub use mixer::MixerCmd;
+pub use pattern::{PatternCmd, RowChange};
 pub use record::{
     AutomationWrite, LaneRecord, MAX_WRITE_POINTS, RecordPass, RecordedContent, RecordedMedia,
-    RecordedRegion,
+    RecordedRegion, window_over_loop,
 };
 pub use reference::ReferenceCmd;
 pub use region::RegionCmd;
@@ -60,6 +69,9 @@ pub struct Report {
     /// with that event: a later line about the same event replaces an
     /// earlier one when notes are merged. The lines are also in `warnings`.
     pub settled: Vec<(crate::ids::EventId, String)>,
+    /// How many notes a growing MIDI region removed because its old window
+    /// hid them; one line in `warnings` says so.
+    pub hidden_removed: usize,
 }
 
 /// The result of applying a command.
@@ -100,12 +112,18 @@ pub enum Command {
     /// Region edits: MIDI regions with their owned events, and audio
     /// regions.
     Region(RegionCmd),
+    /// Step-pattern edits.
+    Pattern(PatternCmd),
     /// Destination and output edits.
     Routing(RoutingCmd),
     /// Media-pool edits.
     Media(MediaCmd),
     /// Mixer edits.
     Mixer(MixerCmd),
+    /// Looper edits.
+    Looper(LooperCmd),
+    /// Bounce in Place.
+    Bounce(BounceCmd),
     /// Fader-group edits.
     Groups(GroupCmd),
     /// Document-settings edits.
@@ -154,9 +172,12 @@ impl Command {
             Command::Reference(c) => c.name(),
             Command::Audio(c) => c.name(),
             Command::Region(c) => c.name(),
+            Command::Pattern(c) => c.name(),
             Command::Routing(c) => c.name(),
             Command::Media(c) => c.name(),
             Command::Mixer(c) => c.name(),
+            Command::Looper(c) => c.name(),
+            Command::Bounce(c) => c.name(),
             Command::Groups(c) => c.name(),
             Command::Settings(c) => c.name(),
             Command::Record(p) => p.name(),
@@ -170,10 +191,11 @@ impl Command {
 
     /// The undo label of this command applied to `before`: its
     /// [`Command::name`], except where the label names what changed
-    /// ([`SettingsCmd::label`]).
+    /// ([`SettingsCmd::label`], [`LooperCmd::label`]).
     pub fn label(&self, before: &Document) -> &'static str {
         match self {
             Command::Settings(c) => c.label(before),
+            Command::Looper(c) => c.label(before),
             _ => self.name(),
         }
     }
@@ -195,6 +217,8 @@ pub fn apply(doc: &Document, cmd: &Command) -> Result<Applied> {
 
 /// Applies a command in the context of a selection and view filter. Pure:
 /// `doc` is never changed; on error nothing is returned but the error.
+/// Refused with [`crate::ModelError::TrackLocked`] when it would change a
+/// locked track ([`crate::lock`]).
 pub fn apply_in(doc: &Document, ctx: Context<'_>, cmd: &Command) -> Result<Applied> {
     let mut d = doc.clone();
     let mut report = Report::default();
@@ -230,6 +254,10 @@ pub fn apply_in(doc: &Document, ctx: Context<'_>, cmd: &Command) -> Result<Appli
             region::apply(&mut d, c, &mut report)?;
             None
         }
+        Command::Pattern(c) => {
+            pattern::apply(&mut d, c, &mut report)?;
+            None
+        }
         Command::Routing(c) => {
             routing::apply(&mut d, c, &mut report)?;
             None
@@ -240,6 +268,14 @@ pub fn apply_in(doc: &Document, ctx: Context<'_>, cmd: &Command) -> Result<Appli
         }
         Command::Mixer(c) => {
             mixer::apply(&mut d, c, &mut report)?;
+            None
+        }
+        Command::Looper(c) => {
+            looper::apply(&mut d, c, &mut report)?;
+            None
+        }
+        Command::Bounce(c) => {
+            bounce::apply(&mut d, c, &mut report)?;
             None
         }
         Command::Groups(c) => {
@@ -297,6 +333,18 @@ pub fn apply_in(doc: &Document, ctx: Context<'_>, cmd: &Command) -> Result<Appli
             None
         }
     };
+    // Before the crossfades settle: a crossfade fixed on a locked track is
+    // no reason to refuse, nor may it hide one.
+    crate::lock::check(doc, &d, cmd)?;
+    match report.hidden_removed {
+        0 => {}
+        1 => report
+            .warnings
+            .push("1 note hidden by the trim was removed.".to_owned()),
+        n => report
+            .warnings
+            .push(format!("{n} notes hidden by the trim were removed.")),
+    }
     crate::crossfade::settle(doc, &mut d, &mut report)?;
     Ok(Applied {
         doc: d,

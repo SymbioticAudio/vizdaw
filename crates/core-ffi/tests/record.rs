@@ -2353,6 +2353,424 @@ fn no_recording_starts_while_the_format_changes() {
     s.close().unwrap();
 }
 
+// ---- A job that ends while the song records ----
+
+/// Longer than any wait here: on a slow disk a job can take longer than the
+/// 16 s of eight bars, and the recording ends with the song.
+const BARS: i64 = 200;
+
+/// Bounces the first bar into the song.
+fn bounce_request(seq: u64) -> vizdaw_ffi::bounce::BounceRequestRow {
+    use vizdaw_ffi::bounce::{BounceRangeRow, BounceRequestRow, BounceSourceRow, ContainerRow};
+    BounceRequestRow {
+        seq,
+        source: BounceSourceRow::Mix,
+        range: BounceRangeRow::Ticks {
+            start: 0,
+            end: 4 * Q,
+        },
+        container: ContainerRow::Wav,
+        depth: vizdaw_ffi::BitDepthRow::Int24,
+        rate: 48_000,
+        dither: false,
+        path: None,
+        add_to_project: true,
+        replace: false,
+        loudness: None,
+    }
+}
+
+/// A bounce into the song that ends while the song records: its job and its
+/// state then. The song still records.
+fn bounce_meanwhile(s: &Session, seq: u64) -> (u64, vizdaw_ffi::JobStateRow) {
+    s.debug_hold_jobs(true).unwrap();
+    let job = s.bounce(bounce_request(seq)).unwrap();
+    s.record(seq, spec()).unwrap();
+    s.debug_hold_jobs(false).unwrap();
+    wait_until("the files", || s.debug_jobs_settled());
+    idle_on(s);
+    (job, s.job(job).unwrap().state)
+}
+
+fn lands(s: &Session, job: u64) {
+    wait_until("the bounce to land", || {
+        s.idle().unwrap();
+        s.job(job).unwrap().state != vizdaw_ffi::JobStateRow::Running
+    });
+    let row = s.job(job).unwrap();
+    assert_eq!(row.state, vizdaw_ffi::JobStateRow::Done, "{row:?}");
+}
+
+fn lane_names(s: &Session, seq: u64) -> Vec<String> {
+    let lanes = s.lanes(seq).unwrap();
+    lanes.into_iter().map(|l| l.name).collect()
+}
+
+/// The bounce is a step of its own, after the take: no Undo takes both.
+#[test]
+fn undoing_a_take_leaves_a_bounce_that_ended_meanwhile() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(BARS, false, true);
+    let s = untitled(&g, d.doc.clone());
+    let takes = || regions(&s, d.seq.0, d.mic.0).len();
+    let label = || s.snapshot().unwrap().undo_label;
+    let old = lane_names(&s, d.seq.0);
+    let with: Vec<String> = old.iter().cloned().chain(["Mix".into()]).collect();
+    // Undo right after Stop.
+    let (job, then) = bounce_meanwhile(&s, d.seq.0);
+    wait_until("audio", || frames(&s) >= 4800);
+    s.stop().unwrap();
+    assert_eq!((label().as_deref(), takes()), (Some("Record"), 1));
+    s.undo().unwrap();
+    assert_eq!(takes(), 0);
+    lands(&s, job);
+    assert_eq!(lane_names(&s, d.seq.0), with, "the bounce is there");
+    assert_eq!(then, vizdaw_ffi::JobStateRow::Running, "while it recorded");
+    s.undo().unwrap();
+    assert_eq!(lane_names(&s, d.seq.0), old);
+    // Undo once it has landed.
+    let (job, _) = bounce_meanwhile(&s, d.seq.0);
+    wait_until("audio", || frames(&s) >= 4800);
+    s.stop().unwrap();
+    lands(&s, job);
+    assert_eq!(label().as_deref(), Some("Bounce"));
+    s.undo().unwrap();
+    assert_eq!((lane_names(&s, d.seq.0), takes()), (old, 1));
+    assert_eq!(label().as_deref(), Some("Record"));
+    s.undo().unwrap();
+    assert_eq!(takes(), 0);
+    s.close().unwrap();
+}
+
+/// However the recording ends, the bounce lands.
+#[test]
+fn a_bounce_lands_when_the_recording_fails_or_finds_nothing() {
+    for how in [
+        "nothing",
+        "the engine's stop fails",
+        "full",
+        "gone",
+        "an edit",
+    ] {
+        let g = serial(Some(FakeInput::Signals));
+        let d = doc(BARS, how == "nothing", how != "nothing");
+        let s = untitled(&g, d.doc.clone());
+        let (job, then) = bounce_meanwhile(&s, d.seq.0);
+        assert_eq!(then, vizdaw_ffi::JobStateRow::Running, "{how}");
+        if how != "nothing" {
+            wait_until("audio", || frames(&s) >= 4800);
+        }
+        match how {
+            "nothing" => s.stop().unwrap(),
+            "the engine's stop fails" => {
+                vizdaw_ffi::host::inject_stop_recording_fault(true);
+                s.stop().unwrap();
+                vizdaw_ffi::host::inject_stop_recording_fault(false);
+            }
+            "full" => set_free_bytes(Some(50 << 20)),
+            "gone" => reset_host(),
+            // The take waits for the drag, and the bounce for both.
+            _ => {
+                s.begin_edit("Drag".into()).unwrap();
+                s.stop().unwrap();
+                s.idle().unwrap();
+                assert_eq!(s.job(job).unwrap().state, vizdaw_ffi::JobStateRow::Running);
+                s.end_edit().unwrap();
+            }
+        }
+        lands(&s, job);
+        assert!(!s.record_state().unwrap().recording, "{how}");
+        assert_eq!(lane_names(&s, d.seq.0).last().unwrap(), "Mix", "{how}");
+        set_free_bytes(None);
+        s.close().unwrap();
+    }
+}
+
+/// Until it lands it is a job that still runs: Save As waits for it, a
+/// cancel or closing leaves nothing of it.
+#[test]
+fn a_bounce_that_waits_for_the_recording_is_a_running_job() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(BARS, false, true);
+    let s = untitled(&g, d.doc.clone());
+    let pkg = g.dir.path().join("P.vizdaw");
+    s.save_as(pkg.display().to_string()).unwrap();
+    let mixes = || {
+        let Ok(list) = std::fs::read_dir(pkg.join("Media")) else {
+            return 0;
+        };
+        list.flatten().filter(|e| e.path().is_file()).count()
+    };
+    let (job, _) = bounce_meanwhile(&s, d.seq.0);
+    assert_eq!(mixes(), 1);
+    s.cancel_job(job).unwrap();
+    s.idle().unwrap();
+    let row = s.job(job).unwrap();
+    assert_eq!(row.state, vizdaw_ffi::JobStateRow::Cancelled);
+    assert_eq!(mixes(), 0);
+    assert!(s.record_state().unwrap().recording);
+    s.stop().unwrap();
+    s.idle().unwrap();
+    assert_eq!(lane_names(&s, d.seq.0).last().unwrap(), "Src");
+    // Save As, right after Stop and before anything else ran.
+    let (job, _) = bounce_meanwhile(&s, d.seq.0);
+    let other = g.dir.path().join("Q.vizdaw").display().to_string();
+    let busy = |r: Result<(), VizError>| assert!(matches!(r, Err(VizError::Busy { .. })), "{r:?}");
+    busy(s.save_as(other.clone()));
+    s.stop().unwrap();
+    s.save_as(other).unwrap();
+    assert_eq!(s.job(job).unwrap().state, vizdaw_ffi::JobStateRow::Done);
+    assert_eq!(lane_names(&s, d.seq.0).last().unwrap(), "Mix");
+    s.close().unwrap();
+    // Closing.
+    let s = Session::open(pkg.display().to_string()).unwrap();
+    s.debug_set_trash_dir(Some(g.dir.path().join("Trash").display().to_string()));
+    let saved = std::fs::read(pkg.join("project.json")).unwrap();
+    // The bounce before is here too: it landed before the song moved.
+    let old = mixes();
+    bounce_meanwhile(&s, d.seq.0);
+    assert_eq!(mixes(), old + 1);
+    s.close().unwrap();
+    assert!(mixes() <= old);
+    assert_eq!(std::fs::read(pkg.join("project.json")).unwrap(), saved);
+}
+
+/// Imports and a relink wait as a bounce does, and land after the take in the
+/// order they were started, each as its own step.
+#[test]
+fn imports_and_a_relink_that_end_while_the_song_records_land_after_the_take() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(BARS, false, true);
+    let s = untitled(&g, d.doc.clone());
+    let file = |name: &str, frames: usize| {
+        let p = g.dir.path().join(name);
+        let mut w = CafWriter::create(&p, 48_000, 1, BitDepth::Int24, WriteMode::Normal).unwrap();
+        w.write(&vec![0.25; frames]).unwrap();
+        w.finish().unwrap();
+        p.display().to_string()
+    };
+    let old = s.import_audio(vec![file("old.caf", 4800)], None).unwrap();
+    lands(&s, old);
+    let item = s.job(old).unwrap().created[0];
+    // One track with one quarter note.
+    let mid = g.dir.path().join("a.mid");
+    let mut bytes = b"MThd\0\0\0\x06\0\0\0\x01\x01\xE0MTrk\0\0\0\x0D".to_vec();
+    bytes.extend(b"\0\x90\x3C\x64\x83\x60\x80\x3C\0\0\xFF\x2F\0");
+    std::fs::write(&mid, bytes).unwrap();
+    s.debug_hold_jobs(true).unwrap();
+    let jobs = [
+        s.relink_media(item, file("other.caf", 9600)).unwrap(),
+        s.import_audio(vec![file("new.caf", 4800)], None).unwrap(),
+        s.import_midi(vizdaw_ffi::MidiImportRequestRow {
+            path: mid.display().to_string(),
+            new_project: false,
+            seq: d.seq.0,
+            lane: None,
+            tick: 0,
+            channel_map: vec![],
+            split_channels: None,
+            mpe: false,
+            use_tempo: false,
+        })
+        .unwrap(),
+    ];
+    s.record(d.seq.0, spec()).unwrap();
+    s.debug_hold_jobs(false).unwrap();
+    wait_until("the files", || s.debug_jobs_settled());
+    idle_on(&s);
+    for job in jobs {
+        let state = s.job(job).unwrap().state;
+        assert_eq!(state, vizdaw_ffi::JobStateRow::Running, "job {job}");
+    }
+    wait_until("audio", || frames(&s) >= 4800);
+    s.stop().unwrap();
+    for job in jobs {
+        lands(&s, job);
+    }
+    for step in ["Import MIDI File", "Import Audio", "Relink Media", "Record"] {
+        assert_eq!(s.snapshot().unwrap().undo_label.as_deref(), Some(step));
+        assert_eq!(regions(&s, d.seq.0, d.mic.0).len(), 1, "{step}");
+        s.undo().unwrap();
+    }
+    assert_eq!(regions(&s, d.seq.0, d.mic.0).len(), 0);
+    s.close().unwrap();
+}
+
+/// A 0.1 s file outside the song.
+fn audio_file(g: &Serial, name: &str) -> String {
+    let p = g.dir.path().join(name);
+    let mut w = CafWriter::create(&p, 48_000, 1, BitDepth::Int24, WriteMode::Normal).unwrap();
+    w.write(&[0.25; 4800]).unwrap();
+    w.finish().unwrap();
+    p.display().to_string()
+}
+
+/// The saved song's tracks, its takes on `mic`, and how many of its media
+/// files are there.
+fn saved_song(pkg: &Path, d: &Doc) -> (Vec<String>, usize, usize) {
+    let doc = core_model::file::load(pkg).unwrap();
+    let lanes = &doc.sequence(d.seq).unwrap().lanes;
+    let takes = lanes.iter().find(|l| l.id == d.mic).unwrap();
+    let media = doc.media().values();
+    (
+        lanes.iter().map(|l| l.name.clone()).collect(),
+        takes.takes.iter().map(|t| t.events.len()).sum(),
+        media.filter(|m| pkg.join(&m.path).is_file()).count(),
+    )
+}
+
+/// A bounce or an import that finishes while the song records, a save, then
+/// the song is closed or stopped: the save the take is owed holds the work
+/// too, and nothing is left to save.
+fn save_with_finished_work(what: &str, close: bool) {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(BARS, false, true);
+    let s = untitled(&g, d.doc.clone());
+    let pkg = g.dir.path().join("P.vizdaw");
+    s.save_as(pkg.display().to_string()).unwrap();
+    s.debug_hold_jobs(true).unwrap();
+    let (job, track) = if what == "bounce" {
+        (s.bounce(bounce_request(d.seq.0)).unwrap(), "Mix")
+    } else {
+        let target = vizdaw_ffi::ImportTargetRow {
+            seq: d.seq.0,
+            lane: None,
+            tick: 0,
+        };
+        let file = audio_file(&g, "Loop.caf");
+        (s.import_audio(vec![file], Some(target)).unwrap(), "Audio 4")
+    };
+    s.record(d.seq.0, spec()).unwrap();
+    s.debug_hold_jobs(false).unwrap();
+    wait_until("the files", || s.debug_jobs_settled());
+    idle_on(&s);
+    wait_until("audio", || frames(&s) >= 4800);
+    s.save().unwrap();
+    if close {
+        s.close().unwrap();
+    } else {
+        s.stop().unwrap();
+        assert!(!s.snapshot().unwrap().dirty, "{what}: saved at Stop");
+        s.idle().unwrap();
+        assert!(!s.snapshot().unwrap().dirty, "{what}: still saved");
+        lands(&s, job);
+    }
+    let (lanes, takes, media) = saved_song(&pkg, &d);
+    assert_eq!(lanes, ["Keys", "Mic", "Src", track], "{what}, {close}");
+    assert_eq!((takes, media), (1, 2), "{what}, {close}");
+    if !close {
+        // Still a step of its own.
+        s.undo().unwrap();
+        assert_eq!(lane_names(&s, d.seq.0), ["Keys", "Mic", "Src"]);
+        assert_eq!(regions(&s, d.seq.0, d.mic.0).len(), 1);
+        s.close().unwrap();
+    }
+}
+
+#[test]
+fn save_and_close_while_recording_keep_a_finished_bounce() {
+    save_with_finished_work("bounce", true);
+}
+
+#[test]
+fn save_and_close_while_recording_keep_a_finished_import() {
+    save_with_finished_work("import", true);
+}
+
+#[test]
+fn save_while_recording_then_stop_saves_the_finished_work() {
+    save_with_finished_work("bounce", false);
+    save_with_finished_work("import", false);
+}
+
+/// Work still being made at Stop is not waited for: the take is saved, and
+/// the work lands when it is ready, as a change to save.
+#[test]
+fn a_save_while_recording_does_not_wait_for_work_still_being_made() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(BARS, false, true);
+    let s = untitled(&g, d.doc.clone());
+    let pkg = g.dir.path().join("P.vizdaw");
+    s.save_as(pkg.display().to_string()).unwrap();
+    s.debug_hold_jobs(true).unwrap();
+    let job = s.bounce(bounce_request(d.seq.0)).unwrap();
+    s.record(d.seq.0, spec()).unwrap();
+    wait_until("audio", || frames(&s) >= 4800);
+    s.save().unwrap();
+    s.stop().unwrap();
+    assert_eq!(s.job(job).unwrap().state, vizdaw_ffi::JobStateRow::Running);
+    assert!(!s.snapshot().unwrap().dirty);
+    let (lanes, takes, media) = saved_song(&pkg, &d);
+    assert_eq!(lanes, ["Keys", "Mic", "Src"]);
+    assert_eq!((takes, media), (1, 1));
+    s.debug_hold_jobs(false).unwrap();
+    lands(&s, job);
+    assert_eq!(lane_names(&s, d.seq.0).last().unwrap(), "Mix");
+    assert!(s.snapshot().unwrap().dirty);
+    s.close().unwrap();
+}
+
+/// Work that cannot land (its track went while the song recorded) does not
+/// keep the take from being saved.
+#[test]
+fn work_that_cannot_land_does_not_stop_the_save_at_stop() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(BARS, false, true);
+    let s = untitled(&g, d.doc.clone());
+    let pkg = g.dir.path().join("P.vizdaw");
+    s.save_as(pkg.display().to_string()).unwrap();
+    let src = s.lanes(d.seq.0).unwrap().last().unwrap().id;
+    s.debug_hold_jobs(true).unwrap();
+    let target = vizdaw_ffi::ImportTargetRow {
+        seq: d.seq.0,
+        lane: Some(src),
+        tick: 0,
+    };
+    let file = audio_file(&g, "Loop.caf");
+    let job = s.import_audio(vec![file], Some(target)).unwrap();
+    s.record(d.seq.0, spec()).unwrap();
+    s.debug_hold_jobs(false).unwrap();
+    wait_until("the files", || s.debug_jobs_settled());
+    idle_on(&s);
+    let edit = vizdaw_ffi::edit::LaneEdit::Remove {
+        seq: d.seq.0,
+        lane: src,
+    };
+    s.edit(vizdaw_ffi::edit::EditCommand::Lane { edit }, None)
+        .unwrap();
+    wait_until("audio", || frames(&s) >= 4800);
+    s.save().unwrap();
+    s.stop().unwrap();
+    let row = s.job(job).unwrap();
+    assert_eq!(row.state, vizdaw_ffi::JobStateRow::Failed, "{row:?}");
+    assert!(!s.saves_after_pass().unwrap() && !s.snapshot().unwrap().dirty);
+    let (lanes, takes, media) = saved_song(&pkg, &d);
+    assert_eq!(lanes, ["Keys", "Mic"]);
+    assert_eq!((takes, media), (1, 1));
+    s.close().unwrap();
+}
+
+/// What changes no song is told at once.
+#[test]
+fn a_bounce_to_a_file_ends_while_the_song_records() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(BARS, false, true);
+    let s = untitled(&g, d.doc.clone());
+    s.debug_hold_jobs(true).unwrap();
+    let dest = g.dir.path().join("mix.wav");
+    let req = vizdaw_ffi::bounce::BounceRequestRow {
+        path: Some(dest.display().to_string()),
+        add_to_project: false,
+        ..bounce_request(d.seq.0)
+    };
+    let job = s.bounce(req).unwrap();
+    s.record(d.seq.0, spec()).unwrap();
+    s.debug_hold_jobs(false).unwrap();
+    lands(&s, job);
+    assert!(s.record_state().unwrap().recording && dest.exists());
+    s.close().unwrap();
+}
+
 /// Review I-2: one package is open in one session at a time (a second
 /// session's save would trash the first one's recording).
 #[test]
@@ -4474,4 +4892,580 @@ fn tempo_and_meter_inserts_wait_while_recording() {
         .unwrap();
     assert_ne!(maps(&s), before);
     s.close().unwrap();
+}
+
+/// A song with the VST3 test plug-in running on its first strip; its slot.
+fn with_vst3(g: &Serial, d: &Doc, name: &str) -> (Arc<Session>, u64) {
+    vizdaw_ffi::catalog::add_test_vst3_bundle(&test_plugins::vst3_bundle()).unwrap();
+    let s = untitled(g, d.doc.clone());
+    let slot = add_vst3(&s);
+    let path = g.dir.path().join(format!("{name}.vizdaw"));
+    s.save_as(path.display().to_string()).unwrap();
+    ticks(&s);
+    (s, slot)
+}
+
+fn add_vst3(s: &Session) -> u64 {
+    add_vst3_to(s, s.mixer().unwrap().strips[0].id)
+}
+
+fn add_vst3_to(s: &Session, strip: u64) -> u64 {
+    let slots = |s: &Session| s.plugin_slots().unwrap();
+    let had: Vec<u64> = slots(s).iter().map(|x| x.id).collect();
+    let unit = vizdaw_ffi::PluginRefRow {
+        format: vizdaw_ffi::PluginFormatTag::Vst3,
+        id: test_plugins::VST3_GAIN_ID.into(),
+        name: "Test Gain".into(),
+        vendor: "VizDAW".into(),
+        version: "1.0.0".into(),
+    };
+    s.add_insert(strip, None, unit).unwrap();
+    units_live(s);
+    let new = slots(s).into_iter().find(|x| !had.contains(&x.id));
+    new.unwrap().id
+}
+
+fn units_live(s: &Session) {
+    wait_until("the plug-ins run", || {
+        s.idle().unwrap();
+        let slots = s.plugin_slots().unwrap();
+        slots
+            .iter()
+            .all(|x| x.status == vizdaw_ffi::SlotStatus::Live)
+    });
+    ticks(s);
+}
+
+fn ticks(s: &Session) {
+    for _ in 0..20 {
+        s.idle().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A patch picked in the plug-in's window: it only says that something
+/// changed.
+fn pick_patch(patch: u64) {
+    let probe = test_plugins::Vst3Probe::open(&test_plugins::vst3_bundle());
+    probe.pick_memo(patch);
+    probe.edit(test_plugins::Vst3Edit::Dirty(true));
+}
+
+/// The patch a plug-in was given last, and how often one was given any.
+fn given_patch() -> (u64, u64) {
+    let c = test_plugins::Vst3Probe::open(&test_plugins::vst3_bundle()).counters();
+    (c.last_memo, c.controller_set_states)
+}
+
+fn hear(s: &Session, n: u64) {
+    let to = frames(s) + n;
+    wait_until("audio", || {
+        s.idle().unwrap();
+        frames(s) >= to
+    });
+}
+
+/// Undo of the recording, in which `slot` was removed, brings the plug-in
+/// back with `patch`; Redo and Undo again do too.
+fn comes_back_with(s: &Session, d: &Doc, slot: u64, patch: u64) {
+    let here = |s: &Session| s.plugin_slots().unwrap().iter().any(|x| x.id == slot);
+    let recorded = regions(s, d.seq.0, d.mic.0);
+    assert!(!recorded.is_empty());
+    assert!(!here(s));
+    for _ in 0..2 {
+        let (_, before) = given_patch();
+        s.undo().unwrap();
+        units_live(s);
+        assert!(here(s));
+        assert!(regions(s, d.seq.0, d.mic.0).is_empty());
+        let (now, given) = given_patch();
+        assert!(given > before, "a fresh plug-in was given its settings");
+        assert_eq!(now, patch);
+        s.redo().unwrap();
+        ticks(s);
+        assert!(!here(s));
+        assert_eq!(regions(s, d.seq.0, d.mic.0), recorded);
+    }
+}
+
+#[test]
+fn a_plugin_removed_while_recording_comes_back_with_its_patch() {
+    let g = serial(Some(FakeInput::Signals));
+    for (i, (edit, looped)) in [(false, false), (true, false), (true, true)]
+        .into_iter()
+        .enumerate()
+    {
+        let d = doc(1, false, true);
+        let (s, slot) = with_vst3(&g, &d, &format!("patch {i}"));
+        let patch = 70 + i as u64;
+        pick_patch(patch);
+        ticks(&s);
+        let label = s.snapshot().unwrap().undo_label;
+        let row = if looped { self::looped() } else { spec() };
+        s.record(d.seq.0, row).unwrap();
+        assert_eq!(s.snapshot().unwrap().undo_label, label, "no step");
+        if edit {
+            s.rename_sequence(d.seq.0, "Renamed".into()).unwrap();
+        }
+        // With the loop, into the second pass.
+        hear(&s, if looped { 110_000 } else { 4_800 });
+        s.remove_insert(slot).unwrap();
+        s.stop().unwrap();
+        ticks(&s);
+        comes_back_with(&s, &d, slot, patch);
+        s.close().unwrap();
+    }
+}
+
+/// A song save, another plug-in that loads, a count-in and an edit in it, and
+/// the transport rolling: a patch picked before or after any of them is kept.
+#[test]
+fn a_patch_picked_at_any_time_before_the_removal_is_kept() {
+    let g = serial(Some(FakeInput::Signals));
+    let count_in = || RecordSpecRow {
+        count_in_bars: 1,
+        ..spec()
+    };
+    let cases = [
+        "save",
+        "after a save",
+        "load",
+        "late",
+        "count-in",
+        "count-in, after an edit",
+        "rolling",
+        "rolling, then a save",
+        "rolling, then an autosave",
+        "rolling, and nothing said",
+    ];
+    for (i, case) in cases.into_iter().enumerate() {
+        let d = doc(8, false, true);
+        let (s, slot) = with_vst3(&g, &d, case);
+        let patch = 80 + i as u64;
+        let pick = |patch| {
+            pick_patch(patch);
+            ticks(&s);
+        };
+        let edit = |name: &str| s.rename_sequence(d.seq.0, name.into()).unwrap();
+        match case {
+            "save" => {
+                pick(patch);
+                s.save().unwrap();
+            }
+            "after a save" => {
+                pick(7);
+                s.save().unwrap();
+                ticks(&s);
+                pick(patch);
+            }
+            "load" => {
+                pick(patch);
+                add_builtin(&s);
+            }
+            "late" => pick_patch(patch),
+            _ => pick(7),
+        }
+        if case.starts_with("count-in") {
+            s.record(d.seq.0, count_in()).unwrap();
+            // Timer steps also before the audio thread knows of the count-in.
+            s.idle().unwrap();
+            wait_until("the count-in", || s.transport().unwrap().counting_in);
+            if case != "count-in" {
+                edit("Early");
+            }
+            pick(patch);
+        } else {
+            s.record(d.seq.0, spec()).unwrap();
+        }
+        hear(&s, 4_800);
+        if case.starts_with("rolling") {
+            edit("Early");
+            if case.ends_with("nothing said") {
+                test_plugins::Vst3Probe::open(&test_plugins::vst3_bundle()).pick_memo(patch);
+            } else {
+                pick(patch);
+            }
+        }
+        if case.ends_with("then a save") {
+            s.save().unwrap();
+        }
+        if case.ends_with("autosave") {
+            vizdaw_ffi::recovery::set_autosave_interval_ms(0);
+            s.idle().unwrap();
+            vizdaw_ffi::recovery::set_autosave_interval_ms(120_000);
+        }
+        edit("Renamed");
+        s.remove_insert(slot).unwrap();
+        s.stop().unwrap();
+        ticks(&s);
+        comes_back_with(&s, &d, slot, patch);
+        s.close().unwrap();
+    }
+}
+
+/// A patch that is in no version yet: Undo and Redo of recordings leave it
+/// playing, as no version got another patch from a recording. Record and a
+/// recording ask no plug-in for its settings, so none can delay them.
+#[test]
+fn a_recording_stores_no_patch_and_asks_for_none() {
+    let g = serial(Some(FakeInput::Signals));
+    let counters = || test_plugins::Vst3Probe::open(&test_plugins::vst3_bundle()).counters();
+    for takes in 1..=2 {
+        let d = doc(8, false, true);
+        let (s, _) = with_vst3(&g, &d, &format!("takes {takes}"));
+        s.rename_sequence(d.seq.0, "First".into()).unwrap();
+        let before = counters();
+        for take in 1..=takes {
+            pick_patch(take);
+            ticks(&s);
+            s.record(d.seq.0, spec()).unwrap();
+            hear(&s, 4_800);
+            pick_patch(take);
+            ticks(&s);
+            s.stop().unwrap();
+            ticks(&s);
+        }
+        pick_patch(3);
+        ticks(&s);
+        for undo in [true, true, false, false] {
+            if undo {
+                s.undo().unwrap();
+            } else {
+                s.redo().unwrap();
+            }
+            ticks(&s);
+            let now = counters();
+            assert_eq!(now.controller_set_states, before.controller_set_states);
+            assert_eq!(now.controller_get_states, before.controller_get_states);
+        }
+        s.close().unwrap();
+    }
+}
+
+/// Turns the test plug-in's gain, and waits until its processor, and so its
+/// settings, have it.
+fn turn_gain(s: &Session, slot: u64, value: f64) {
+    let id = u64::from(test_plugins::VST3_PARAM_GAIN);
+    s.set_param(slot, id, value).unwrap();
+    s.commit_params(slot, vec![vizdaw_ffi::ParamValue { id, value }])
+        .unwrap();
+    let probe = test_plugins::Vst3Probe::open(&test_plugins::vst3_bundle());
+    wait_until("the knob's value", || {
+        s.idle().unwrap();
+        let got = probe.counters().param_in(test_plugins::VST3_PARAM_GAIN);
+        got.is_some_and(|v| (v - gain_norm(value)).abs() < 1e-4)
+    });
+    ticks(s);
+}
+
+fn gain_norm(db: f64) -> f64 {
+    (db + 60.0) / 72.0
+}
+
+fn gain(s: &Session, slot: u64) -> f64 {
+    let id = u64::from(test_plugins::VST3_PARAM_GAIN);
+    let rows = s.params(slot).unwrap();
+    let value = rows.iter().find(|p| p.id == id).unwrap().value;
+    (value * 100.0).round() / 100.0
+}
+
+/// Once a knob of the plug-in was turned as a step of the recording, Undo
+/// gives the settings the song had before that step: the old value with the
+/// old patch, or with a new one a save stored before the knob.
+#[test]
+fn undo_of_a_recording_turns_a_knob_back_with_the_patch_it_had() {
+    let g = serial(Some(FakeInput::Signals));
+    let old = 5;
+    // Whether the song had the new patch before the knob's step.
+    let orders = [
+        (["knob", "patch", ""], false),
+        (["patch", "knob", ""], false),
+        (["knob", "save", "patch"], false),
+        (["patch", "save", "knob"], true),
+        (["knob and patch", "save", ""], false),
+        (["knob", "save", ""], false),
+    ];
+    for removed in [true, false] {
+        for (i, (order, stored)) in orders.into_iter().enumerate() {
+            let d = doc(8, false, true);
+            let (s, slot) = with_vst3(&g, &d, &format!("knob {removed} {i}"));
+            let patch = 90 + i as u64;
+            pick_patch(old);
+            s.play(d.seq.0).unwrap();
+            turn_gain(&s, slot, -6.0);
+            s.stop().unwrap();
+            s.save().unwrap();
+            s.record(d.seq.0, spec()).unwrap();
+            for what in order {
+                if what.starts_with("knob") {
+                    turn_gain(&s, slot, -30.0);
+                }
+                if what.ends_with("patch") {
+                    pick_patch(patch);
+                    ticks(&s);
+                }
+                if what == "save" {
+                    s.save().unwrap();
+                }
+            }
+            if removed {
+                s.remove_insert(slot).unwrap();
+            }
+            s.stop().unwrap();
+            ticks(&s);
+            let (_, before) = given_patch();
+            s.undo().unwrap();
+            units_live(&s);
+            let (now, given) = given_patch();
+            if !removed && !order.contains(&"save") {
+                // Nothing was stored, so nothing is loaded: the patch, in no
+                // version, plays on.
+                assert_eq!(given, before, "{order:?}");
+            } else {
+                assert_eq!(now, if stored { patch } else { old }, "{order:?}");
+            }
+            assert_eq!(gain(&s, slot), -6.0, "{order:?}");
+            s.close().unwrap();
+        }
+    }
+}
+
+/// A patch that sets a parameter itself, and the plug-in only says that
+/// something changed, over a knob the song has as a step since its last
+/// save: Undo gives one sound or the other, never a mixture.
+#[test]
+fn undo_of_a_recording_never_mixes_two_patches() {
+    let g = serial(Some(FakeInput::Signals));
+    for (i, (knob, want)) in [(false, (4, -20.0)), (true, (2, -6.0))]
+        .into_iter()
+        .enumerate()
+    {
+        let d = doc(8, false, true);
+        let (s, slot) = with_vst3(&g, &d, &format!("mix {i}"));
+        pick_patch(2);
+        ticks(&s);
+        s.save().unwrap();
+        s.play(d.seq.0).unwrap();
+        turn_gain(&s, slot, -6.0);
+        s.stop().unwrap();
+        s.record(d.seq.0, spec()).unwrap();
+        hear(&s, 4_800);
+        s.rename_sequence(d.seq.0, "Renamed".into()).unwrap();
+        if knob {
+            turn_gain(&s, slot, -30.0);
+        }
+        test_plugins::Vst3Probe::open(&test_plugins::vst3_bundle()).pick_gain(gain_norm(-20.0));
+        pick_patch(4);
+        ticks(&s);
+        s.remove_insert(slot).unwrap();
+        s.stop().unwrap();
+        ticks(&s);
+        for _ in 0..2 {
+            s.undo().unwrap();
+            units_live(&s);
+            assert_eq!((given_patch().0, gain(&s, slot)), want, "knob {knob}");
+            s.redo().unwrap();
+            ticks(&s);
+        }
+        s.close().unwrap();
+    }
+}
+
+/// Two recordings, a patch picked in each: Undo of the second, in which the
+/// plug-in was removed, gives the second one.
+#[test]
+fn undo_of_the_second_recording_gives_its_patch() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(8, false, true);
+    let (s, slot) = with_vst3(&g, &d, "second");
+    for patch in [31, 32] {
+        s.record(d.seq.0, spec()).unwrap();
+        hear(&s, 4_800);
+        s.rename_sequence(d.seq.0, format!("Take {patch}")).unwrap();
+        pick_patch(patch);
+        ticks(&s);
+        if patch == 32 {
+            s.remove_insert(slot).unwrap();
+        }
+        s.stop().unwrap();
+        ticks(&s);
+    }
+    s.undo().unwrap();
+    units_live(&s);
+    assert_eq!(given_patch().0, 32);
+    s.close().unwrap();
+}
+
+/// Undo and Redo while recording, and then of the recording.
+#[test]
+fn undo_and_redo_inside_a_recording_keep_the_patch() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(8, false, true);
+    let (s, slot) = with_vst3(&g, &d, "inside");
+    let here = || s.plugin_slots().unwrap().iter().any(|x| x.id == slot);
+    s.record(d.seq.0, spec()).unwrap();
+    hear(&s, 4_800);
+    s.rename_sequence(d.seq.0, "One".into()).unwrap();
+    s.rename_sequence(d.seq.0, "Two".into()).unwrap();
+    pick_patch(60);
+    ticks(&s);
+    s.remove_insert(slot).unwrap();
+    ticks(&s);
+    s.undo().unwrap();
+    units_live(&s);
+    assert!(here());
+    assert_eq!(given_patch().0, 60);
+    s.redo().unwrap();
+    ticks(&s);
+    assert!(!here());
+    // Back to the start of the recording, and forth again.
+    for _ in 0..3 {
+        s.undo().unwrap();
+        units_live(&s);
+    }
+    assert!(s.undo().is_err(), "not past the recording");
+    assert_eq!(given_patch().0, 60);
+    for _ in 0..3 {
+        s.redo().unwrap();
+        ticks(&s);
+    }
+    s.stop().unwrap();
+    ticks(&s);
+    comes_back_with(&s, &d, slot, 60);
+    s.close().unwrap();
+}
+
+/// A bus removed with its plug-in; and a plug-in added while recording,
+/// which the version before the recording does not have.
+#[test]
+fn a_bus_removed_while_recording_comes_back_with_its_plugins_patch() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(8, false, true);
+    let (s, first) = with_vst3(&g, &d, "bus");
+    s.remove_insert(first).unwrap();
+    s.add_bus("Room".into()).unwrap();
+    let strips = s.mixer().unwrap().strips;
+    let bus = strips.iter().find(|x| x.name == "Room").unwrap().id;
+    let slot = add_vst3_to(&s, bus);
+    s.record(d.seq.0, spec()).unwrap();
+    hear(&s, 4_800);
+    s.rename_sequence(d.seq.0, "Renamed".into()).unwrap();
+    pick_patch(61);
+    ticks(&s);
+    s.remove_bus(bus).unwrap();
+    s.stop().unwrap();
+    ticks(&s);
+    comes_back_with(&s, &d, slot, 61);
+
+    s.record(d.seq.0, spec()).unwrap();
+    let added = add_vst3(&s);
+    pick_patch(62);
+    ticks(&s);
+    s.remove_insert(added).unwrap();
+    s.stop().unwrap();
+    ticks(&s);
+    s.undo().unwrap();
+    ticks(&s);
+    assert!(s.plugin_slots().unwrap().iter().all(|x| x.id != added));
+    s.close().unwrap();
+}
+
+/// A Co-Producer request is one undo step too: a patch the user picks
+/// between its calls is not Co-Producer's.
+#[test]
+fn a_plugin_co_producer_removes_comes_back_with_the_patch_picked_meanwhile() {
+    let g = serial(Some(FakeInput::Signals));
+    let d = doc(8, false, true);
+    let (s, slot) = with_vst3(&g, &d, "request");
+    let call = |f: &dyn Fn()| {
+        s.co_producer_enter("2026-12-30 10-00".into()).unwrap();
+        f();
+        s.co_producer_leave();
+    };
+    s.co_producer_begin("tidy up".into()).unwrap();
+    call(&|| {
+        s.rename_sequence(d.seq.0, "Tidy".into()).unwrap();
+    });
+    pick_patch(63);
+    ticks(&s);
+    call(&|| {
+        let slot = vizdaw_ffi::control::ControlArg {
+            name: "slot".into(),
+            value: vizdaw_ffi::control::ControlValue::Int { value: slot as i64 },
+        };
+        s.run_mixer("mixer.remove_insert".into(), vec![slot])
+            .unwrap();
+    });
+    s.co_producer_end().unwrap();
+    ticks(&s);
+    s.undo().unwrap();
+    units_live(&s);
+    assert!(s.plugin_slots().unwrap().iter().any(|x| x.id == slot));
+    assert_eq!(given_patch().0, 63);
+    assert_eq!(
+        s.snapshot().unwrap().undo_label.as_deref(),
+        Some("Add Plugin")
+    );
+    s.close().unwrap();
+}
+
+fn add_builtin(s: &Session) {
+    let strip = s.mixer().unwrap().strips[0].id;
+    let unit = vizdaw_ffi::PluginRefRow {
+        format: vizdaw_ffi::PluginFormatTag::Builtin,
+        id: "compressor".into(),
+        name: "Compressor".into(),
+        vendor: "VizDAW".into(),
+        version: "1.0.0".into(),
+    };
+    s.add_insert(strip, None, unit).unwrap();
+    units_live(s);
+}
+
+/// The same when the plug-in is given a preset while recording.
+#[test]
+fn a_preset_loaded_while_recording_does_not_lose_the_patch_before_it() {
+    let g = serial(Some(FakeInput::Signals));
+    let support = tempfile::tempdir().unwrap();
+    vizdaw_ffi::recovery::set_support_dir(support.path().display().to_string()).unwrap();
+    let cases = [
+        (false, "load"),
+        (true, "load"),
+        (true, "load, remove"),
+        (true, "save, remove"),
+    ];
+    for (i, (edit, then)) in cases.into_iter().enumerate() {
+        let d = doc(8, false, true);
+        let (s, slot) = with_vst3(&g, &d, &format!("load {i}"));
+        let name = format!("Old {i}");
+        let done = s.preset_save(slot, name.clone(), None).unwrap().run();
+        s.preset_finish(done).unwrap();
+        let patch = 90 + i as u64;
+        pick_patch(patch);
+        ticks(&s);
+        let label = s.snapshot().unwrap().undo_label;
+        s.record(d.seq.0, spec()).unwrap();
+        if edit {
+            s.rename_sequence(d.seq.0, "Renamed".into()).unwrap();
+        }
+        hear(&s, 4_800);
+        if then.starts_with("load") {
+            let done = s.preset_load(slot, name, None, None).unwrap().run();
+            s.preset_finish(done).unwrap();
+            assert_ne!(given_patch().0, patch, "it has the preset");
+        } else {
+            let done = s.preset_save(slot, "New".into(), None).unwrap().run();
+            s.preset_finish(done).unwrap();
+        }
+        if then.ends_with("remove") {
+            s.remove_insert(slot).unwrap();
+        }
+        s.stop().unwrap();
+        ticks(&s);
+        s.undo().unwrap();
+        units_live(&s);
+        assert_eq!(s.snapshot().unwrap().undo_label, label, "one step");
+        assert_eq!(given_patch().0, patch, "{edit} {then}");
+        s.close().unwrap();
+    }
 }

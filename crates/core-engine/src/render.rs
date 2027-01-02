@@ -5,7 +5,7 @@ use crate::count_in::{CountIn, Counting};
 use crate::gesture::GestureTap;
 use crate::graph::exec::{Exec, RunResult, SinkTable};
 use crate::graph::regions::InputCopy;
-use crate::graph::{Graph, MAX_INSERTS, MAX_NODES};
+use crate::graph::{Graph, MAX_INSERTS, MAX_NODES, PORT_FADE_SECONDS};
 use crate::input::{InputRoutes, MIDI_IN_PER_BLOCK, MidiIn, PlaybackRoute};
 use crate::loudness::LoudnessTap;
 use crate::measure::MeasureTap;
@@ -24,7 +24,7 @@ use core_model::ids::{PluginInstanceId, StripId};
 use core_model::mixer::ParamId;
 use rtrb::{Consumer, Producer};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Real-time fault bits, cleared when read by [`crate::engine::Engine::faults`].
@@ -175,6 +175,10 @@ pub struct DspLoad {
 pub struct Shared {
     /// Regions play silence (the device refused the project rate, 5a).
     regions_muted: AtomicBool,
+    /// The user's trim of the input delay, frames.
+    input_trim: AtomicI64,
+    /// `BlockInfo::output_delay`.
+    output_delay: AtomicU32,
     /// A count-in is playing (plan 5d-1 Ruling 7).
     counting: AtomicBool,
     /// Its clicks started so far, those before a rebuild included (plan
@@ -226,6 +230,8 @@ impl Default for Shared {
     fn default() -> Shared {
         Shared {
             regions_muted: AtomicBool::new(false),
+            input_trim: AtomicI64::new(0),
+            output_delay: AtomicU32::new(0),
             counting: AtomicBool::new(false),
             count_in_clicks: AtomicU32::new(0),
             position: AtomicU64::new(0),
@@ -267,6 +273,16 @@ impl Shared {
     /// Whether regions are muted. // RT
     pub fn regions_muted(&self) -> bool {
         self.regions_muted.load(Ordering::Relaxed)
+    }
+
+    /// Sets the user's trim of the input delay, in frames.
+    pub fn set_input_trim(&self, frames: i64) {
+        self.input_trim.store(frames, Ordering::Relaxed);
+    }
+
+    /// Sets how long after a key the block comes that plays it, in frames.
+    pub fn set_output_delay(&self, frames: u32) {
+        self.output_delay.store(frames, Ordering::Relaxed);
     }
 
     /// Sets fault bits. // RT
@@ -600,6 +616,10 @@ pub enum Retired {
     Gestures(Box<GestureTap>),
 }
 
+/// Positions this close, in ticks, are the same: far less than a frame,
+/// more than the rounding of the tempo table's sums.
+const SAME_TICK: f64 = 1e-4;
+
 /// Capacity of the command ring.
 pub const CMD_CAPACITY: usize = 256;
 /// How long after Play or Locate a miss counts as a late start (spec
@@ -630,6 +650,18 @@ pub struct RenderConfig {
     pub deadline: Option<f64>,
 }
 
+/// What moved the song's position other than playing; of several, the
+/// last in this order counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Jump {
+    /// Nothing.
+    None,
+    /// Only the loop's own wrap.
+    Wrap,
+    /// A Locate or another cut.
+    Cut,
+}
+
 /// The real-time object. Built by [`crate::engine::Engine::new`], moved to
 /// the audio thread by a backend and handed back on stop.
 pub struct Renderer {
@@ -658,11 +690,21 @@ pub struct Renderer {
     /// frames start with the chased state.
     chase_pending: bool,
     graph: Option<Box<Graph>>,
+    /// Frames until the graph at the front of the queue may be taken: a
+    /// port that it sends elsewhere fades out first. The renderer's own
+    /// count, so that no insert can hold up the queue.
+    swap_hold: Option<u32>,
     exec: Box<Exec>,
     /// Graph latency `L` in frames (Plan Ruling 17).
     latency: u64,
     /// Frames of busy blocks the sinks have not been told about.
     pending_skip: u64,
+    /// Device frames of every block before this one, rendered or not.
+    run: u64,
+    /// This block's input delay less the user's trim, frames.
+    input_delay: i64,
+    /// How the position moved since the graph was last given it.
+    jump: Jump,
     /// Per automation lane, the plugin value last sent (NaN: none yet).
     auto_last: Box<[f64; MAX_AUTO_LANES]>,
     /// The recording's tap (spec §6.2), while one is installed.
@@ -718,11 +760,23 @@ pub struct Renderer {
     stems: Option<Box<StemTaps>>,
 }
 
+/// Where on a strip a stem is read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StemPoint {
+    /// After the fader and pan.
+    #[default]
+    Post,
+    /// After the inserts, before the fader and pan (bounce in place).
+    Pre,
+}
+
 /// One tapped strip's capture of the last block (pre-flight C1).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StemTap<'a> {
     /// The strip (master's own id for the master tap).
     pub strip: StripId,
+    /// Where on the strip it is read.
+    pub point: StemPoint,
     /// Every frame of the block, from every run (zeros where no graph ran).
     pub left: &'a [f32],
     /// The right channel, as `left`.
@@ -731,7 +785,7 @@ pub struct StemTap<'a> {
     /// at the first rendered run (empty: no run rendered, silent).
     pub gates: &'a [(u32, bool)],
     /// `Graph::strip_arrival` (master: `Graph::latency`): where the
-    /// post-fader signal is read.
+    /// signal is read, the same before the fader and after it.
     pub arrival: u64,
     /// `Graph::feed_arrival(strip, None)` (master: `Graph::latency`): where
     /// its mute and solo act.
@@ -742,6 +796,7 @@ pub struct StemTap<'a> {
 struct StemCapture {
     /// `None`: master (whatever its id).
     strip: Option<StripId>,
+    point: StemPoint,
     left: Vec<f32>,
     right: Vec<f32>,
     gates: Vec<(u32, bool)>,
@@ -757,22 +812,24 @@ struct StemTaps {
 }
 
 impl StemTaps {
-    /// Master and `strips` (deduplicated), each with `max_frames` per
-    /// channel and `max_frames / MIN_RUN + 2` gate entries. // not RT
-    fn new(strips: &[StripId], max_frames: u32) -> StemTaps {
+    /// Master after its fader and `strips`, each at its point
+    /// (deduplicated), with `max_frames` per channel and
+    /// `max_frames / MIN_RUN + 2` gate entries. // not RT
+    fn new(strips: &[(StripId, StemPoint)], max_frames: u32) -> StemTaps {
         let n = max_frames as usize;
         let gates = n / MIN_RUN as usize + 2;
-        let mut ids: Vec<Option<StripId>> = vec![None];
-        for s in strips {
-            if !ids.contains(&Some(*s)) {
-                ids.push(Some(*s));
+        let mut ids = vec![(None, StemPoint::Post)];
+        for (s, point) in strips {
+            if !ids.contains(&(Some(*s), *point)) {
+                ids.push((Some(*s), *point));
             }
         }
         StemTaps {
             taps: ids
                 .into_iter()
-                .map(|strip| StemCapture {
+                .map(|(strip, point)| StemCapture {
                     strip,
+                    point,
                     left: vec![0.0; n],
                     right: vec![0.0; n],
                     gates: Vec::with_capacity(gates),
@@ -782,9 +839,12 @@ impl StemTaps {
         }
     }
 
-    /// The strips tapped besides master.
-    fn strips(&self) -> Vec<StripId> {
-        self.taps.iter().filter_map(|t| t.strip).collect()
+    /// The strips tapped besides master, each with its point.
+    fn strips(&self) -> Vec<(StripId, StemPoint)> {
+        self.taps
+            .iter()
+            .filter_map(|t| t.strip.map(|s| (s, t.point)))
+            .collect()
     }
 
     /// Zero-fills `0..frames` of every tap and clears its gates (no
@@ -804,7 +864,7 @@ impl StemTaps {
         self.frames = kept;
     }
 
-    /// Copies every tap's post-fader output of the run just completed
+    /// Copies every tap's signal at its point in the run just completed
     /// into frames `at..at + frames` and records its audibility when it
     /// changed (never allocates: with the gates full, the last entry is
     /// overwritten). Call only after `Exec::run` returned `Done`, before
@@ -825,7 +885,10 @@ impl StemTaps {
             };
             let end = at.saturating_add(n);
             if let (Some(l), Some(r)) = (t.left.get_mut(at..end), t.right.get_mut(at..end)) {
-                g.copy_strip_post(node, l, r, frames);
+                match t.point {
+                    StemPoint::Post => g.copy_strip_post(node, l, r, frames),
+                    StemPoint::Pre => g.copy_strip_pre(node, l, r, frames),
+                }
             }
             let on = g.node_audible(node);
             let offset = u32::try_from(at).unwrap_or(u32::MAX);
@@ -1024,9 +1087,13 @@ impl Renderer {
             block_ns: 0,
             chase_pending: false,
             graph: None,
+            swap_hold: None,
             exec: Exec::new(pool),
             latency: 0,
             pending_skip: 0,
+            run: 0,
+            input_delay: 0,
+            jump: Jump::None,
             auto_last: Box::new([f64::NAN; MAX_AUTO_LANES]),
             tap: None,
             gestures: None,
@@ -1099,11 +1166,11 @@ impl Renderer {
         self.shared.clear_input_peaks();
     }
 
-    /// Taps on `strips` plus master (deduplicated): allocates, per tap,
-    /// `max_frames` per channel and `max_frames / MIN_RUN + 2` gate
-    /// entries. An empty list removes the taps. Call between blocks.
-    /// // not RT
-    pub fn set_stem_taps(&mut self, strips: &[StripId]) {
+    /// Taps on `strips`, each at its point, plus master after its fader
+    /// (deduplicated): allocates, per tap, `max_frames` per channel and
+    /// `max_frames / MIN_RUN + 2` gate entries. An empty list removes the
+    /// taps. Call between blocks. // not RT
+    pub fn set_stem_taps(&mut self, strips: &[(StripId, StemPoint)]) {
         if strips.is_empty() {
             self.stems = None;
         } else {
@@ -1113,7 +1180,7 @@ impl Renderer {
 
     /// Taps on `strips` plus master, also when `strips` is empty (a
     /// bounce of the mix alone). Between blocks. // not RT
-    pub(crate) fn tap_stems(&mut self, strips: &[StripId]) {
+    pub(crate) fn tap_stems(&mut self, strips: &[(StripId, StemPoint)]) {
         self.stems = Some(Box::new(StemTaps::new(strips, self.cfg.max_frames)));
     }
 
@@ -1132,7 +1199,7 @@ impl Renderer {
             let (strip, arrival, gate_arrival) = match c.strip {
                 // A graph without strip ids (hand-built): master is "no strip".
                 None => (master.unwrap_or(StripId(u64::MAX)), latency, latency),
-                Some(id) if Some(id) == master => continue,
+                Some(id) if Some(id) == master && c.point == StemPoint::Post => continue,
                 Some(id) => (
                     id,
                     g.map_or(0, |g| g.strip_arrival(id)),
@@ -1141,6 +1208,7 @@ impl Renderer {
             };
             taps.push(StemTap {
                 strip,
+                point: c.point,
                 left: c.left.get(..n).unwrap_or(&[]),
                 right: c.right.get(..n).unwrap_or(&[]),
                 gates: &c.gates,
@@ -1169,6 +1237,9 @@ impl Renderer {
         #[cfg(feature = "rt-check")]
         crate::rt_check::arm();
         self.process_inner(out, frames, time, &input);
+        // Whatever became of the block, the device played its frames.
+        self.run = self.run.saturating_add(u64::from(frames));
+        self.swap_hold = self.swap_hold.map(|left| left.saturating_sub(frames));
         #[cfg(feature = "rt-check")]
         crate::rt_check::disarm();
     }
@@ -1249,6 +1320,10 @@ impl Renderer {
         }
         self.block_ns = time.host_time_ns;
         self.drain_commands();
+        // After the commands: a trim set before one of them counts with it.
+        self.input_delay = input
+            .delay_frames
+            .saturating_sub(self.shared.input_trim.load(Ordering::Relaxed));
         // A count-in that ends at this block's start rolls the transport.
         let roll = self
             .counting
@@ -1320,7 +1395,14 @@ impl Renderer {
             let past_end = self.transport.play_pos(length).is_none()
                 && matches!(self.transport.state, PlayState::Playing | PlayState::Tail);
             self.automate(length, run, &regions);
-            let info = self.block_info();
+            // A wrap due at the run's start is told with it when the
+            // graph needs that; any other wrap in the run with the next.
+            let due = self.exact_wraps() && self.wrap_due();
+            if due {
+                self.jump = self.jump.max(Jump::Wrap);
+            }
+            let mut wraps_after = Jump::None;
+            let info = self.run_info(length, offset, ns_per_frame);
             let mut o = Out {
                 sinks: &mut self.sinks,
                 shared: &self.shared,
@@ -1381,6 +1463,9 @@ impl Renderer {
                         }
                     }
                     Step::Wrap { offset, to } => {
+                        if !(due && offset == run_start) {
+                            wraps_after = Jump::Wrap;
+                        }
                         if let Some(t) = self.tap.as_deref_mut() {
                             t.wrap(offset, to);
                         }
@@ -1452,6 +1537,7 @@ impl Renderer {
             // The run's remaining live thru (Task 4 review I1).
             self.live_out.send_until(&mut o, end);
             let lost = self.render_graph(out, offset, run, info, regions, deadline);
+            self.jump = self.jump.max(wraps_after);
             if regions.playing {
                 self.since_start = self.since_start.saturating_add(u64::from(run));
             }
@@ -1514,14 +1600,15 @@ impl Renderer {
     /// the next automation point (never under `MIN_RUN` frames after the
     /// run's start) and at the loop end or the sequence end while a
     /// schedule with automation or audio plays (Plan 4d Ruling 10, 5a
-    /// Ruling 12). Cut at each lane's next point at its own arrival
-    /// (pre-flight I13), and where that lane's read jumps; past the end,
-    /// only the lanes still reading (`auto_pos`). // RT
+    /// Ruling 12) or the graph needs exact wraps. Cut at each lane's next
+    /// point at its own arrival (pre-flight I13), and where that lane's
+    /// read jumps; past the end, only the lanes still reading
+    /// (`auto_pos`). // RT
     fn next_run(&self, length: u64, left: u32, regions: &crate::graph::RegionRun) -> u32 {
         let Some(s) = self.schedule.as_deref() else {
             return left;
         };
-        if s.automation.is_empty() && s.audio.is_empty() {
+        if s.automation.is_empty() && s.audio.is_empty() && !self.exact_wraps() {
             return left;
         }
         let Some((pos, past)) = self.auto_pos(length, regions) else {
@@ -1530,8 +1617,7 @@ impl Renderer {
         let mut run = u64::from(left);
         let g = self.graph.as_deref();
         let auto = &s.automation;
-        for lane in auto.lanes() {
-            let a = lane_arrival(g, lane);
+        let mut cut = |lane: &crate::schedule::AutoLane, a: u64| {
             let r = lane_frame(regions, pos, a, past);
             let pts = auto.points(lane);
             if a > 0 {
@@ -1545,11 +1631,22 @@ impl Renderer {
                 }
             }
             let Some(r) = r else {
-                continue;
+                return;
             };
             let i = pts.partition_point(|p| p.frame <= r);
             if let Some(p) = pts.get(i) {
                 run = run.min(p.frame.saturating_sub(r).max(u64::from(MIN_RUN)));
+            }
+        };
+        for lane in auto.lanes() {
+            let a = lane_arrival(g, lane);
+            cut(lane, a);
+            // A mute or solo also where routed loops hear it.
+            for clock in 0..g.map_or(0, Graph::clocks) {
+                let own = g.and_then(|g| clock_arrival(g, clock, lane.dest));
+                if let Some(own) = own.filter(|own| *own != a) {
+                    cut(lane, own);
+                }
             }
         }
         if let Some(b) = self.transport.boundary(length) {
@@ -1566,7 +1663,8 @@ impl Renderer {
     /// at the run boundary nearest their point); a plugin parameter gets
     /// its start value and, on a ramp, a value every `max(MIN_RUN, run /
     /// 16)` frames, each only when it changed. Each lane is read at its
-    /// strip's arrival (`auto_frame`, plan 5e-1 Ruling 5).
+    /// strip's arrival (`auto_frame`, plan 5e-1 Ruling 5), a mute or solo
+    /// once more at each arrival of loops with an output of their own.
     ///
     /// Live gestures (plan 5e-1 Rulings 6, 10, 11): a live target's value
     /// replaces its lane's in both commits; live targets no lane set
@@ -1596,24 +1694,43 @@ impl Renderer {
             if released {
                 g.release_overrides(|d| auto.is_some_and(|a| a.drives(d)) || live.has(d));
             }
+            // Nothing is read: no loop stays behind its strip's mute.
+            let joined = at.is_none() && g.join_clocks();
             for ramp in [false, true] {
-                let mut any = released;
+                let mut any = released || joined;
                 let into = if ramp { run } else { 0 };
                 if let (Some((pos, past)), Some(auto)) = (at, auto) {
                     for lane in auto.lanes() {
+                        let read = |f0: u64| {
+                            let mid = f0.saturating_add(u64::from(run / 2));
+                            let end = f0.saturating_add(u64::from(run));
+                            match (ramp, lane.dest) {
+                                (false, _) => auto.value(lane, f0, false),
+                                (true, AutoDest::Strip(_, StripParam::Mute | StripParam::Solo)) => {
+                                    auto.value(lane, mid, false)
+                                }
+                                (true, _) => auto.value(lane, end, true),
+                            }
+                        };
+                        for clock in 0..g.clocks() {
+                            let (Some(a), AutoDest::Strip(id, p)) =
+                                (clock_arrival(g, clock, lane.dest), lane.dest)
+                            else {
+                                continue;
+                            };
+                            let Some(f0) = lane_frame(regions, pos, a, past) else {
+                                continue;
+                            };
+                            let v = read(f0);
+                            let v = live.value(lane.dest, v, into).unwrap_or(v);
+                            g.automate_switch(clock, id, p, v);
+                            any = true;
+                        }
                         let a = lane_arrival(Some(g), lane);
                         let Some(f0) = lane_frame(regions, pos, a, past) else {
                             continue;
                         };
-                        let mid = f0.saturating_add(u64::from(run / 2));
-                        let end = f0.saturating_add(u64::from(run));
-                        let v = match (ramp, lane.dest) {
-                            (false, _) => auto.value(lane, f0, false),
-                            (true, AutoDest::Strip(_, StripParam::Mute | StripParam::Solo)) => {
-                                auto.value(lane, mid, false)
-                            }
-                            (true, _) => auto.value(lane, end, true),
-                        };
+                        let v = read(f0);
                         let under = v;
                         let v = match live.value(lane.dest, v, into) {
                             Some(lv) => {
@@ -1629,7 +1746,7 @@ impl Renderer {
                         };
                         match lane.dest {
                             AutoDest::Strip(id, p) => {
-                                g.automate_strip(id, p, v);
+                                g.automate_own(id, p, v);
                                 any = true;
                             }
                             AutoDest::Send(id, i) => {
@@ -1818,6 +1935,8 @@ impl Renderer {
             return false;
         }
         self.shared.runs.fetch_add(1, Ordering::Relaxed);
+        // The graph gets `info`, and with it the jump.
+        self.jump = Jump::None;
         match self.exec.run(
             g,
             &self.sinks,
@@ -1858,9 +1977,11 @@ impl Renderer {
 
     /// Applies queued commands. A `SetSchedule` or `SetGraph` waits when
     /// the retire ring is full (and everything after it waits too, to keep
-    /// order). Gestures sent before a Stop or Locate are taken just
-    /// before it acts (see `live_gestures`). // RT
+    /// order), and a `SetGraph` also for [`PORT_FADE_SECONDS`] if it changes
+    /// where a port goes that sounds. Gestures sent before a Stop or Locate
+    /// are taken just before it acts (see `live_gestures`). // RT
     fn drain_commands(&mut self) {
+        let mut swapped = false;
         loop {
             let deferred = match self.cmds.peek() {
                 Ok(EngineCmd::SetSchedule(_)) => {
@@ -1880,6 +2001,23 @@ impl Renderer {
                 self.shared.swaps_deferred.fetch_add(1, Ordering::Relaxed);
                 break;
             }
+            if let (Ok(EngineCmd::SetGraph(new)), Some(old)) =
+                (self.cmds.peek(), self.graph.as_deref_mut())
+            {
+                let left = match self.swap_hold {
+                    Some(left) => left,
+                    None if old.close_changed(new) => {
+                        (self.cfg.sample_rate * PORT_FADE_SECONDS).ceil() as u32
+                    }
+                    None => 0,
+                };
+                if left > 0 {
+                    self.swap_hold = Some(left);
+                    break;
+                }
+                self.swap_hold = None;
+                swapped = true;
+            }
             let Ok(cmd) = self.cmds.pop() else {
                 break;
             };
@@ -1891,6 +2029,14 @@ impl Renderer {
             }
             self.cmds_applied = self.cmds_applied.saturating_add(1);
             self.apply(cmd);
+        }
+        // Also when nothing was waited for: a silent port was closed too.
+        // After the last swap of the block, so that a port that several of
+        // them change is waited for once; not while another waits.
+        if swapped && self.swap_hold.is_none() {
+            if let Some(g) = self.graph.as_deref_mut() {
+                g.open_ports();
+            }
         }
     }
 
@@ -1981,6 +2127,7 @@ impl Renderer {
             EngineCmd::SetClick(spec) => self.metronome.set(spec),
             EngineCmd::SetSchedule(new) => {
                 self.release_now(false);
+                let was = self.song_tick();
                 if let Some(old) = self.schedule.take() {
                     let tick = old.tempo.frame_to_tick(self.transport.pos);
                     self.transport.pos = new.tempo.tick_to_frame(tick);
@@ -2012,6 +2159,10 @@ impl Renderer {
                 }
                 self.cursor = new.cursor_at(self.transport.pos);
                 self.schedule = Some(new);
+                // The place is kept to a tick: a jump unless it is the same.
+                if (self.song_tick() - was).abs() > SAME_TICK {
+                    self.jump = Jump::Cut;
+                }
                 if let Some(r) = self.inputs.as_deref_mut() {
                     seek_fx(
                         &mut r.playback,
@@ -2100,6 +2251,7 @@ impl Renderer {
             EngineCmd::Locate(frame) => {
                 self.release_now(true);
                 self.transport.locate(frame);
+                self.jump = Jump::Cut;
                 // Held values do not play on over the new position (plan
                 // 5e-1 Ruling 23).
                 self.live.end_holds();
@@ -2128,6 +2280,7 @@ impl Renderer {
                     // Region reads restart there, as after a Locate
                     // (review I2): no floor or wrap of the old roll.
                     self.release_now(true);
+                    self.jump = Jump::Cut;
                     self.live.end_holds();
                     self.roll_floor = self.transport.pos;
                     self.wrapped = None;
@@ -2707,6 +2860,65 @@ impl Renderer {
             frame,
             beats,
             tempo_bpm,
+            ..BlockInfo::default()
+        }
+    }
+
+    /// Whether the graph holds a plug-in that needs exact wraps. // RT
+    fn exact_wraps(&self) -> bool {
+        self.graph.as_deref().is_some_and(Graph::needs_exact_wraps)
+    }
+
+    /// Whether the next frame played comes after a wrap. // RT
+    fn wrap_due(&self) -> bool {
+        self.transport.state == PlayState::Playing
+            && self
+                .transport
+                .active_loop()
+                .is_some_and(|(_, e)| self.transport.pos == e)
+    }
+
+    /// The transport's tick, not rounded (0 without a schedule). // RT
+    fn song_tick(&self) -> f64 {
+        self.schedule
+            .as_deref()
+            .map_or(0.0, |s| s.tempo.tick_at(self.transport.pos))
+    }
+
+    /// The facts of the run about to render at block offset `offset`.
+    ///
+    /// For a graph that needs exact wraps, the position is the first frame
+    /// played (after a wrap that is due), not rounded to a tick, and past
+    /// the end the song is not playing. For any other it stays what
+    /// plug-ins were always told: the transport's own, to a tick. // RT
+    fn run_info(&self, length: u64, offset: u32, ns_per_frame: f64) -> BlockInfo {
+        let ppq = core_model::time::PPQ as f64;
+        let mut info = self.block_info();
+        let s = self.schedule.as_deref();
+        if self.exact_wraps() {
+            let at = self.transport.play_pos(length);
+            info.playing = at.is_some();
+            info.frame = at.unwrap_or(info.frame);
+            if let Some(s) = s {
+                let rate = self.cfg.sample_rate;
+                info = s.beats.told(&s.tempo, info.frame, rate, info);
+            }
+        } else if let Some(s) = s {
+            let b = s.beats.bar_at(s.tempo.frame_to_tick(info.frame).0);
+            info.bar_start_beats = b.tick as f64 / ppq;
+            info.quarters_per_beat = b.beat as f64 / ppq;
+            info.beats_per_bar = b.per_bar;
+        }
+        let later = (f64::from(offset) * ns_per_frame).round() as u64;
+        BlockInfo {
+            run: self.run.saturating_add(u64::from(offset)),
+            host_time_ns: self.block_ns.saturating_add(later),
+            jumped: self.jump != Jump::None,
+            wrapped: self.jump == Jump::Wrap,
+            input_delay: self.input_delay,
+            graph_latency: self.latency,
+            output_delay: self.shared.output_delay.load(Ordering::Relaxed),
+            ..info
         }
     }
 
@@ -2755,7 +2967,11 @@ impl Renderer {
         if rolls {
             self.since_start = 0;
         }
+        let was = self.transport.pos;
         self.transport.play(length);
+        if self.transport.pos != was {
+            self.jump = Jump::Cut;
+        }
         if rolls {
             self.roll_floor = self.transport.pos;
             self.wrapped = None;
@@ -2932,6 +3148,16 @@ fn dest_arrival(graph: Option<&Graph>, dest: AutoDest) -> u64 {
         AutoDest::Send(s, i) => g.feed_arrival(s, Some(i)),
         AutoDest::Plugin(id, _) => g.insert_arrival(id),
         AutoDest::Vca(v) => g.vca_arrival(v),
+    }
+}
+
+/// Where the routed loops of `clock` hear `dest`, if it is a mute or solo
+/// that acts on one of them: each at the input time of the node it feeds, as
+/// a send's level. // RT
+fn clock_arrival(g: &Graph, clock: usize, dest: AutoDest) -> Option<u64> {
+    match dest {
+        AutoDest::Strip(s, p) => g.clock_arrival(clock, s, p),
+        AutoDest::Send(..) | AutoDest::Plugin(..) | AutoDest::Vca(_) => None,
     }
 }
 

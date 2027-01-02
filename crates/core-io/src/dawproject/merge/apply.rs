@@ -32,13 +32,22 @@
 //! **Regions** (Ruling 5): only the changed ones are replaced; one that is
 //! the same keeps its event, so a use it plays through stays a use and
 //! the next file's tags still name it. A crossfaded pair is replaced
-//! together. **Devices:** a strip's bypass and state units after a device
-//! list change name the slots the change left.
+//! together. **Devices:** a device list change keeps the slot of every
+//! plug-in both sides have, moved to its place in theirs' list
+//! ([`target::pair`]), so its automation, its sidechain and all else the
+//! file cannot carry stay; the strip's bypass and state units then change
+//! what theirs changed on it. A built-in effect, which no file holds, stays
+//! on its strip too ([`devices`]).
 //!
 //! **MIDI regions ([`homes`]).** Theirs' notes and MIDI events go in owned
 //! by a region with the window of the clip theirs plays them in, so they
 //! play as theirs does; a MIDI region of ours the merge leaves owning
 //! nothing goes, unless theirs has its window.
+//!
+//! **Looped MIDI regions ([`loops`]).** Theirs' file holds a note per pass;
+//! ours stores it once. A change to every pass alike goes into the region;
+//! a change to some writes its passes out as notes, listed under
+//! [`text::LOOPS_WRITTEN`].
 //!
 //! **Shared sequences (Ruling 8, Task 6b; [`shared`]).** With a format-2
 //! snapshot, theirs' changes to what plays through one of ours' reference
@@ -65,16 +74,20 @@ use crate::dawproject::units::nearest_swatch;
 use crate::report::{ItemKind, Report};
 use core_model::automation::{AutomationTarget, SendIndex};
 use core_model::command::{
-    Command, EventCmd, LaneCmd, MediaCmd, MixerCmd, Report as CmdReport, SequenceCmd, SettingsCmd,
+    Command, EventCmd, LaneCmd, LoopChange, LooperCmd, MediaCmd, MixerCmd, Report as CmdReport,
+    SequenceCmd, SettingsCmd,
 };
 use core_model::document::{DestKind, Document};
 use core_model::error::ModelError;
-use core_model::event::{EventBody, EventSpec};
+use core_model::event::{Event, EventBody, EventSpec};
 use core_model::history::History;
 use core_model::ids::{AnyId, DestId, EventId, LaneId, MediaId, PluginInstanceId, SeqId, StripId};
+use core_model::lane::Take;
 use core_model::meter::{Meter, MeterEntry, MeterMap};
 use core_model::midi_region::window;
-use core_model::mixer::{AuxSend, Output, ParamId, PluginRef};
+use core_model::mixer::{AuxSend, Output, ParamId, PluginRef, PluginSlot, Strip};
+use core_model::mixer_rules::{EdgeKind, routing_edges};
+use core_model::query::{event_has_pattern, lane_has_pattern};
 use core_model::selection::ViewFilter;
 use core_model::sequence::Marker;
 use core_model::tempo::{Bpm, TempoMap, TempoPoint};
@@ -84,15 +97,27 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 mod homes;
+mod loops;
 mod shared;
+
+pub(super) use loops::any_fill;
 
 /// The merge's one undo step.
 pub const LABEL: &str = "Merge DAWproject";
 
-/// The Ruling 8 lines only an apply knows; `decide::plan` lists them in the
-/// preview from a dry run of [`apply_merge`].
-pub(super) const APPLIED_LINES: [&str; 5] = [
+/// The lines only an apply knows (Ruling 8's, looped regions', loops
+/// on a deleted bus');
+/// `decide::plan` lists them in the preview from a dry run of
+/// [`apply_merge`].
+pub(super) const APPLIED_LINES: [&str; 12] = [
     text::SEND_CURVES_GONE,
+    text::BUILTINS_GONE,
+    text::LOOPS_BACK,
+    text::LOOPS_KEPT,
+    text::LOOPS_WRITTEN,
+    text::LOOPS_LONGER,
+    text::LOOPS_SHORTER,
+    text::PATTERNS_COUNTED,
     text::PRIVATE_COPIES,
     text::LOOPS_UNROLLED,
     text::USES_AS_NOTES,
@@ -147,8 +172,10 @@ pub fn apply_merge_until(
     let (raw, ids) =
         projection_with_identity(h.doc(), seq).map_err(|e| ModelError::invalid(e.to_string()))?;
     let normal = normalised(&raw, &plan.base);
-    let mut cx = Cx::new(plan, &raw, &normal, &ids, seq, cancel);
+    let fills = loops::Fills::new(h.doc(), seq);
+    let mut cx = Cx::new(plan, (&raw, &normal, &ids), seq, cancel);
     let mut out = Out::default();
+    let before = h.doc().clone();
 
     // 1. The buses theirs added.
     cx.stop()?;
@@ -197,8 +224,8 @@ pub fn apply_merge_until(
     tracks(h, &cx, date, &mut out)?;
     // 4. Strips.
     cx.stop()?;
-    strips(h, &cx)?;
-    late_curves(h, &cx, &mut out)?;
+    let slots = strips(h, &cx, &mut out)?;
+    late_curves(h, &cx, &slots, &mut out)?;
     // 5. Markers, maps and song info.
     cx.stop()?;
     markers(h, &cx)?;
@@ -208,6 +235,11 @@ pub fn apply_merge_until(
     // 6. Deletions.
     cx.stop()?;
     deletions(h, &cx, &mut out)?;
+    // Loops until the next region whose end all this moved.
+    loops::settle(h, &cx, fills, &mut out)?;
+    // `decide` leaves locked tracks alone, and each command above met the
+    // lock; this looks at the result as a whole.
+    core_model::lock::check_locked(&before, h.doc())?;
 
     let counts = report.summary;
     // The plan's report holds the preview's dry run of these lines
@@ -217,8 +249,16 @@ pub fn apply_merge_until(
         .items
         .retain(|i| !APPLIED_LINES.contains(&i.what.as_str()));
     report.merge(planned);
-    for d in out.takes {
-        report.add(ItemKind::Conflict, text::CONFLICT_TAKE, Some(d));
+    for (what, d) in out.takes {
+        report.add(ItemKind::Conflict, what, Some(d));
+    }
+    for (what, d) in out.loops {
+        let kind = if what == text::LOOPS_KEPT {
+            ItemKind::Conflict
+        } else {
+            ItemKind::Changed
+        };
+        report.add(kind, what, Some(d));
     }
     for (what, d) in out.unrolled {
         report.add(ItemKind::Changed, what, Some(d));
@@ -243,11 +283,16 @@ fn run(h: &mut History, cmd: Command) -> Result<CmdReport, ModelError> {
 /// What the merge lists as it goes.
 #[derive(Default)]
 struct Out {
-    /// [`text::conflict_take`] details.
-    takes: Vec<String>,
+    /// [`text::CONFLICT_TAKE`] or [`text::THEIRS_TAKE`], with the
+    /// [`text::conflict_take`] detail.
+    takes: Vec<(&'static str, String)>,
     /// [`text::LOOPS_UNROLLED`] and [`text::USES_AS_NOTES`] lines, with
     /// their details.
     unrolled: Vec<(&'static str, String)>,
+    /// [`text::LOOPS_WRITTEN`], [`text::LOOPS_KEPT`],
+    /// [`text::LOOPS_LONGER`], [`text::LOOPS_SHORTER`] and
+    /// [`text::PATTERNS_COUNTED`] lines, with their details.
+    loops: Vec<(&'static str, String)>,
     /// [`text::PRIVATE_COPIES`] details.
     copies: Vec<String>,
     /// [`text::SHARED_ELSEWHERE`] details.
@@ -261,6 +306,20 @@ struct Out {
     /// Theirs' curves step 3 could not place yet (their send or device is
     /// made by the strip step): lane, key and points in ours' ticks.
     late: Vec<Late>,
+    /// Ours' loops that [`make_way`] sent back to their channel.
+    back: Vec<LoopBack>,
+}
+
+/// A loop that is back on its channel, and where it went.
+struct LoopBack {
+    /// The looper's strip.
+    on: StripId,
+    slot: PluginInstanceId,
+    /// 0 is Loop 1.
+    loop_: u8,
+    output: Output,
+    /// Its [`text::LOOPS_BACK`] detail.
+    detail: String,
 }
 
 /// A curve placed after the strip step: its lane, key and points.
@@ -304,9 +363,7 @@ impl<'a> Cx<'a> {
 
     fn new(
         plan: &'a MergePlan,
-        raw: &'a Projection,
-        normal: &'a Projection,
-        ids: &'a Identity,
+        (raw, normal, ids): (&'a Projection, &'a Projection, &'a Identity),
         seq: SeqId,
         cancel: &'a dyn Stop,
     ) -> Cx<'a> {
@@ -461,6 +518,8 @@ struct LaneEdit {
     replace: Vec<(EventId, EventSpec)>,
     /// Changes inside uses, for Ruling 8 ([`shared::resolve`]).
     inside: Vec<shared::Change>,
+    /// Changes to what looped regions play ([`loops`]).
+    loops: Vec<loops::LoopEdit>,
 }
 
 impl LaneEdit {
@@ -508,6 +567,9 @@ fn tracks(h: &mut History, cx: &Cx<'_>, date: &str, out: &mut Out) -> Result<(),
     let mut edits: Vec<(u64, LaneEdit)> = Vec::new();
     // Per lane, ours' rows whose notes or regions conflict.
     let mut takes: Vec<(u64, Vec<(usize, Unit)>)> = Vec::new();
+    // The lanes whose notes or regions ours changed: a take of theirs
+    // lacks those changes, whichever part it replaces.
+    let mut changed_here: BTreeSet<u64> = BTreeSet::new();
     for d in &cx.plan.decisions {
         cx.stop()?;
         let take = d.outcome == Outcome::Conflict && matches!(d.unit, Unit::Notes | Unit::Regions);
@@ -516,7 +578,13 @@ fn tracks(h: &mut History, cx: &Cx<'_>, date: &str, out: &mut Out) -> Result<(),
                 d.unit,
                 Unit::TrackName | Unit::Notes | Unit::Regions | Unit::Automation(_)
             );
-        if !take && !theirs {
+        let here = matches!(d.unit, Unit::Notes | Unit::Regions)
+            && match d.outcome {
+                Outcome::Conflict => !d.there_only,
+                Outcome::Ours | Outcome::Same => true,
+                _ => false,
+            };
+        if !take && !theirs && !here {
             continue;
         }
         let Some(r) = cx.m_track(d.row).copied() else {
@@ -528,11 +596,21 @@ fn tracks(h: &mut History, cx: &Cx<'_>, date: &str, out: &mut Out) -> Result<(),
         let Some(lane) = cx.ids.tracks.get(o).map(|x| x.lane) else {
             continue;
         };
+        if here {
+            changed_here.insert(lane);
+        }
         if take {
+            // A locked track gets no take: `decide` lists the change.
+            if h.doc().lane(cx.seq, LaneId(lane))?.locked {
+                continue;
+            }
             match takes.iter_mut().find(|(l, _)| *l == lane) {
                 Some((_, parts)) => parts.push((o, d.unit.clone())),
                 None => takes.push((lane, vec![(o, d.unit.clone())])),
             }
+            continue;
+        }
+        if !theirs {
             continue;
         }
         if d.unit == Unit::TrackName {
@@ -573,7 +651,13 @@ fn tracks(h: &mut History, cx: &Cx<'_>, date: &str, out: &mut Out) -> Result<(),
     out.elsewhere.extend(shared.elsewhere);
     for (lane, parts) in takes {
         cx.stop()?;
-        conflict_take(h, cx, lane, &parts, date, out)?;
+        let heading = if changed_here.contains(&lane) {
+            text::CONFLICT_TAKE
+        } else {
+            text::THEIRS_TAKE
+        };
+        let detail = conflict_take(h, cx, lane, &parts, date, out)?;
+        out.takes.extend(detail.map(|d| (heading, d)));
     }
     Ok(())
 }
@@ -804,6 +888,9 @@ fn edit_notes(
             )?,
         })
     };
+    // What a looped region of ours plays, by the pass it plays in.
+    let mut looped = loops::Loops::new(doc, cx.seq, lane, shift);
+    let own = |tick: i64| raw(tick).saturating_sub(shift);
     let mut add = BTreeSet::new();
     for (i, j) in notes(ot, tt) {
         let (a, b) = (
@@ -830,6 +917,7 @@ fn edit_notes(
                         theirs: with,
                     });
                 }
+                None if looped.lose(at, own(tick)) => {}
                 None => edit.delete(at, raw(tick)),
             }
         }
@@ -847,7 +935,8 @@ fn edit_notes(
     }
     edit.theirs_windows
         .extend(homes::theirs_windows(cx, t, shift));
-    edit.place(theirs_notes(cx, t, shift, home, |j| add.contains(&j)));
+    let new = theirs_notes(cx, t, shift, home, |j| add.contains(&j));
+    edit.place(looped.gain(new));
     let (lone_o, lone_t) = midi_unpaired(&ot.midi, &tt.midi);
     for i in lone_o {
         let (Some(at), Some(m)) = (oi.midi.get(i), ot.midi.get(i)) else {
@@ -859,6 +948,7 @@ fn edit_notes(
                 ours: Some(lost(at, m.0)),
                 theirs: None,
             }),
+            None if looped.lose(at, own(m.0)) => {}
             None => edit.delete(at, raw(m.0)),
         }
     }
@@ -891,7 +981,9 @@ fn edit_notes(
             }
         }
     }
-    edit.place(theirs_midi(cx, t, shift, home, |j| top.contains(&j)));
+    let new = theirs_midi(cx, t, shift, home, |j| top.contains(&j));
+    edit.place(looped.gain(new));
+    edit.loops.extend(looped.changed());
 }
 
 /// Ours' media for theirs' scratch media item `m`: ours' item of the same
@@ -1243,17 +1335,25 @@ fn curve_key(cx: &Cx<'_>, side: usize, target: &str) -> String {
         (target::OURS, &cx.raw.strips)
     };
     let row = |c: usize| cx.srow.get(side)?.get(c).copied().flatten();
-    target::key(target, tag, row, strips)
+    let named = |c: usize| {
+        let paired = cx.plan.paired.get(&c).filter(|_| side == 0)?;
+        Some(paired.at.as_slice())
+    };
+    target::key(target, tag, row, strips, named)
 }
 
 /// Ours as the apply has it so far, for [`target::resolve`]: in step 3
 /// (`after` none) ours' devices as the merge found them; after the strip
-/// step, `doc` projected again.
+/// step, with the slots of theirs' devices where their list landed.
 struct Now<'d, 'a> {
     doc: &'d Document,
     cx: &'d Cx<'a>,
-    after: Option<&'d (Projection, Identity)>,
+    after: Option<&'d Slots>,
 }
+
+/// Per strip of theirs' projection whose device list landed, the slot each
+/// of theirs' devices is now (`None`: theirs' swapped instrument).
+type Slots = BTreeMap<usize, Vec<Option<u64>>>;
 
 impl target::Holds for Now<'_, '_> {
     type Strip = StripId;
@@ -1280,49 +1380,32 @@ impl target::Holds for Now<'_, '_> {
         Some(SendIndex(u16::try_from(k).ok()?))
     }
 
-    fn slot(&self, (row, strip): (usize, StripId), at: &PluginAt) -> Option<PluginInstanceId> {
+    fn slot(&self, (row, _): (usize, StripId), at: &PluginAt) -> Option<PluginInstanceId> {
         let cx = self.cx;
-        let lands = cx
-            .plan
-            .decisions
-            .iter()
-            .any(|d| d.row == row && d.unit == Unit::Devices && d.outcome == Outcome::Theirs);
-        let (devices, ids) = match self.after {
+        let t = cx.m_strip(row)?.theirs?;
+        let paired = cx.plan.paired.get(&t)?;
+        let k = paired.place(at)?;
+        let slot = if paired.lands {
             // Theirs' device list lands in the strip step: its slots then.
-            None if lands => return None,
-            None => {
-                let o = cx.m_strip(row)?.ours?;
-                (
-                    &cx.raw.strips.get(o)?.devices,
-                    &cx.ids.strips.get(o)?.devices,
-                )
-            }
-            Some((p, i)) => {
-                let k = i.strips.iter().position(|s| s.strip == Some(strip.0))?;
-                (&p.strips.get(k)?.devices, &i.strips.get(k)?.devices)
-            }
-        };
-        let origin = if lands {
-            None
+            self.after?.get(&t)?.get(k).copied().flatten()?
         } else {
-            let t = cx.m_strip(row)?.theirs?;
-            let (ts, ti) = (
-                cx.th.projection.strips.get(t)?,
-                cx.th.identity.strips.get(t)?,
-            );
-            target::origin_of(ts, ti, &cx.th.origins, at)
+            let (th, origins) = (&cx.th.identity, &cx.th.origins);
+            if !target::very_slot(k, paired, t, th, origins) {
+                return None;
+            }
+            paired.ours.get(k).copied().flatten()?
         };
-        target::pick(devices, ids, at, origin).map(PluginInstanceId)
+        Some(PluginInstanceId(slot))
     }
 }
 
-/// Curve `key`'s target in ours as `doc` has it (`after`: projected again
-/// after the strip step).
+/// Curve `key`'s target in ours as `doc` has it (`after`: the slots the
+/// strip step left).
 fn ours_target(
     doc: &Document,
     cx: &Cx<'_>,
     key: &str,
-    after: Option<&(Projection, Identity)>,
+    after: Option<&Slots>,
 ) -> Option<AutomationTarget> {
     Some(match target::resolve(key, &Now { doc, cx, after }).ok()? {
         Landing::Fader(s) => AutomationTarget::StripFader(s),
@@ -1413,16 +1496,19 @@ fn curve_specs(target: AutomationTarget, points: &[(Tick, f64)]) -> Vec<EventSpe
 /// send theirs added, or theirs' device list), one insert per curve; one ours still cannot hold
 /// is listed under `UNPLACED` (`decide` resolves it the same way, so it
 /// lists such a curve as not applied first).
-fn late_curves(h: &mut History, cx: &Cx<'_>, out: &mut Out) -> Result<(), ModelError> {
+fn late_curves(
+    h: &mut History,
+    cx: &Cx<'_>,
+    slots: &Slots,
+    out: &mut Out,
+) -> Result<(), ModelError> {
     let late = std::mem::take(&mut out.late);
     if late.is_empty() {
         return Ok(());
     }
-    let after = projection_with_identity(h.doc(), cx.seq)
-        .map_err(|e| ModelError::invalid(e.to_string()))?;
     for (lane, key, points) in late {
         cx.stop()?;
-        let Some(mapped) = ours_target(h.doc(), cx, &key, Some(&after)) else {
+        let Some(mapped) = ours_target(h.doc(), cx, &key, Some(slots)) else {
             out.report.add(ItemKind::LeftOut, UNPLACED, None);
             continue;
         };
@@ -1477,6 +1563,17 @@ fn apply_edit(
             }
         }
     }
+    // Whether new MIDI events go into regions of their own ([`loops::beside`]):
+    // asked before a looped region here is written out.
+    let apart = !edit.unroll.is_empty() || h.doc().lane(cx.seq, LaneId(lane)).is_ok_and(loops::any);
+    // The looped regions theirs changed, before anything is deleted from
+    // them ([`loops`]).
+    for x in std::mem::take(&mut edit.loops) {
+        cx.stop()?;
+        let (gone, new) = loops::apply(h, cx, LaneId(lane), x, out)?;
+        edit.delete.extend(gone);
+        edit.homed.extend(new);
+    }
     if !edit.delete.is_empty() {
         // The MIDI regions that own what goes: one left owning nothing
         // goes too ([`homes::emptied`]).
@@ -1528,6 +1625,10 @@ fn apply_edit(
             .filter(|(_, s)| crossfaded(s))
             .map(|(e, s)| (*e, s.clone())),
     );
+    if apart {
+        let new = std::mem::take(&mut edit.insert);
+        edit.insert = loops::beside(h, (cx.seq, LaneId(lane)), new)?;
+    }
     if !edit.insert.is_empty() {
         let r = run(
             h,
@@ -1658,7 +1759,11 @@ fn unrolled(doc: &Document, cx: &Cx<'_>, lane: u64, edit: &LaneEdit, shift: i64)
         };
         for (n, at) in t.notes_played.iter().zip(&ids.notes) {
             if keep(at, n.tick) {
-                out.extend(spec(at, n.tick, Some(n.pitch)));
+                // As long as it plays: its pass, region or use may cut it.
+                out.extend(spec(at, n.tick, Some(n.pitch)).map(|mut s| {
+                    loops::set_length(&mut s.body, Tick(n.duration));
+                    s
+                }));
             }
         }
         for (m, at) in t.midi.iter().zip(&ids.midi) {
@@ -1715,7 +1820,7 @@ fn same_events(events: &[EventSpec], specs: &[EventSpec]) -> bool {
 /// Ruling 6: theirs' version of `lane`'s conflicting parts as an
 /// alternate take "Returned <date>" (" (2)", … when that name is taken),
 /// ours' take staying active; none when an inactive take already holds
-/// it (its name is listed instead).
+/// it (its name is listed instead). Answers the report's detail.
 fn conflict_take(
     h: &mut History,
     cx: &Cx<'_>,
@@ -1723,7 +1828,7 @@ fn conflict_take(
     parts: &[(usize, Unit)],
     date: &str,
     out: &mut Out,
-) -> Result<(), ModelError> {
+) -> Result<Option<String>, ModelError> {
     let shift = play_shift(h.doc(), cx.seq, lane);
     let theirs_of = |o: usize| -> Option<usize> {
         cx.plan
@@ -1754,16 +1859,31 @@ fn conflict_take(
         Ok(Some(specs))
     };
     let Ok(l) = h.doc().lane(cx.seq, LaneId(lane)) else {
-        return Ok(());
+        return Ok(None);
     };
     let track = l.name.clone();
     let active = l.active_take;
+    let has_pattern = lane_has_pattern(h.doc(), l);
+    let line = |take: &str| {
+        let line = text::conflict_take(&track, take);
+        if has_pattern {
+            text::track_plays(&line, text::WITH_PATTERN)
+        } else {
+            line
+        }
+    };
     // An inactive take that already holds theirs' version (without adding
-    // media: a version with media ours lacks is new).
+    // media: a version with media ours lacks is new). One with a pattern
+    // never does: it plays hits theirs has only as notes.
     if let Some(specs) = build(h, false)?
         && let Ok(l) = h.doc().lane(cx.seq, LaneId(lane))
     {
-        let found = l.takes.iter().filter(|tk| tk.id != active).find(|tk| {
+        let no_pattern = |tk: &Take| tk.events.values().all(|e| e.pattern().is_none());
+        let mut others = l
+            .takes
+            .iter()
+            .filter(|tk| tk.id != active && no_pattern(tk));
+        let found = others.find(|tk| {
             // What the take plays: its MIDI regions are where its notes
             // lie (theirs' clips, else an insert draws them), and a note
             // a region's window hides plays nothing.
@@ -1795,12 +1915,11 @@ fn conflict_take(
             same_events(&events, &specs)
         });
         if let Some(tk) = found {
-            out.takes.push(text::conflict_take(&track, &tk.name));
-            return Ok(());
+            return Ok(Some(line(&tk.name)));
         }
     }
     let Some(built) = build(h, true)? else {
-        return Ok(());
+        return Ok(None);
     };
     let mut placed = LaneEdit::default();
     placed.place(built);
@@ -1838,8 +1957,7 @@ fn conflict_take(
             take: active,
         }),
     )?;
-    out.takes.push(text::conflict_take(&track, &name));
-    Ok(())
+    Ok(Some(line(&name)))
 }
 
 /// "Returned <date>", or with " (2)", " (3)", … when the track has a take
@@ -1861,13 +1979,12 @@ fn take_name(doc: &Document, seq: SeqId, lane: u64, date: &str) -> String {
 
 // ---------------------------------------------------------------- strips
 
-/// Step 4: each strip unit theirs changed. A strip whose device list
-/// theirs changed has new slots: its bypass and state units then name the
-/// slots `devices` left (Task 6 fix round 1, I2).
-fn strips(h: &mut History, cx: &Cx<'_>) -> Result<(), ModelError> {
-    // Ours' strip `o`'s device slots after a `Devices` change, in the
-    // projection's order.
-    let mut slots: BTreeMap<usize, Vec<u64>> = BTreeMap::new();
+/// Step 4: each strip unit theirs changed. The bypass and state units name
+/// a device by its place in theirs' list: ours' slot for it, after a device
+/// list change the one `devices` left (Task 6 fix round 1, I2). Answers
+/// those.
+fn strips(h: &mut History, cx: &Cx<'_>, out: &mut Out) -> Result<Slots, ModelError> {
+    let mut slots = Slots::new();
     for d in &cx.plan.decisions {
         cx.stop()?;
         // A `DeletedHere` output (theirs aimed at a bus ours deleted) runs
@@ -1885,10 +2002,10 @@ fn strips(h: &mut History, cx: &Cx<'_>) -> Result<(), ModelError> {
             continue;
         };
         let slot_of = |i: usize| -> Option<u64> {
-            match slots.get(&o) {
-                Some(v) => v.get(i).copied(),
-                None => cx.ids.strips.get(o)?.devices.get(i).copied(),
-            }
+            let now = slots
+                .get(&t)
+                .or_else(|| cx.plan.paired.get(&t).map(|p| &p.ours))?;
+            now.get(i).copied().flatten()
         };
         let cmd = match &d.unit {
             Unit::Strip(StripField::Level) => MixerCmd::SetGain {
@@ -1924,36 +2041,12 @@ fn strips(h: &mut History, cx: &Cx<'_>) -> Result<(), ModelError> {
                 },
             },
             Unit::Send(k) => {
-                send(h, cx, strip, ts, *k)?;
+                send(h, cx, (strip, ts), *k, out)?;
                 continue;
             }
             Unit::Devices => {
-                let before = h.doc().mixer().strip(strip)?.clone();
-                devices(h, cx, strip, t)?;
-                let after = h.doc().mixer().strip(strip)?;
-                let own = |s: &core_model::mixer::Strip| -> Vec<u64> {
-                    s.eq.iter()
-                        .chain(s.inserts.iter())
-                        .map(|x| x.id.0)
-                        .collect()
-                };
-                let old_own = own(&before);
-                // The instrument (not the strip's own) stays; then the new
-                // EQ slot and inserts.
-                let mut now: Vec<u64> = cx
-                    .ids
-                    .strips
-                    .get(o)
-                    .map(|s| {
-                        s.devices
-                            .iter()
-                            .filter(|id| !old_own.contains(id))
-                            .copied()
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                now.extend(own(after));
-                slots.insert(o, now);
+                let now = devices(h, cx, strip, t)?;
+                slots.insert(t, now);
                 continue;
             }
             Unit::Bypass(i) => {
@@ -1983,9 +2076,68 @@ fn strips(h: &mut History, cx: &Cx<'_>) -> Result<(), ModelError> {
             }
             _ => continue,
         };
+        if let MixerCmd::SetOutput {
+            output: Output::Bus(to),
+            ..
+        } = cmd
+        {
+            make_way(h, strip, to, out)?;
+        }
         run(h, Command::Mixer(cmd))?;
     }
+    Ok(slots)
+}
+
+/// Before `from` gets a way to `to`: the loops that would close a circle with
+/// it go back to their channel. The other DAW never saw where they went.
+/// [`deletions`] gives them their outputs again if it can.
+fn make_way(h: &mut History, from: StripId, to: StripId, out: &mut Out) -> Result<(), ModelError> {
+    let m = h.doc().mixer();
+    let edges = routing_edges(m);
+    // `start` and all that is reached from it, along the edges or against.
+    let reached = |start: StripId, against: bool| {
+        let mut found = BTreeSet::new();
+        let mut open = vec![start];
+        while let Some(s) = open.pop() {
+            if found.insert(s) {
+                let next = edges
+                    .iter()
+                    .map(|(a, b, _)| if against { (b, a) } else { (a, b) });
+                open.extend(next.filter(|(a, _)| **a == s).map(|(_, b)| *b));
+            }
+        }
+        found
+    };
+    let (after, before) = (reached(to, false), reached(from, true));
+    let mut closing = Vec::new();
+    for (on, bus, kind) in &edges {
+        if let EdgeKind::Loop(slot, loop_) = *kind
+            && after.contains(on)
+            && before.contains(bus)
+        {
+            closing.push(LoopBack {
+                on: *on,
+                slot,
+                loop_,
+                output: Output::Bus(*bus),
+                detail: loop_line(&m.strip(*on)?.name, loop_, &m.strip(*bus)?.name),
+            });
+        }
+    }
+    for l in closing {
+        set_output(h, &l, None)?;
+        out.back.push(l);
+    }
     Ok(())
+}
+
+fn set_output(h: &mut History, l: &LoopBack, to: Option<Output>) -> Result<(), ModelError> {
+    let set = LooperCmd::Set {
+        slot: l.slot,
+        loop_: l.loop_,
+        change: LoopChange::Output(to),
+    };
+    run(h, Command::Looper(set)).map(|_| ())
 }
 
 /// Theirs' name for theirs strip `t` when the import made it for an audio
@@ -2003,9 +2155,9 @@ fn theirs_state(doc: &Document, slot: PluginInstanceId) -> Option<Arc<[u8]>> {
 fn send(
     h: &mut History,
     cx: &Cx<'_>,
-    strip: StripId,
-    ts: &PStrip,
+    (strip, ts): (StripId, &PStrip),
     k: usize,
+    out: &mut Out,
 ) -> Result<(), ModelError> {
     let Some(target) = cx.ours_strip_of_row(k) else {
         return Ok(());
@@ -2031,18 +2183,31 @@ fn send(
             index,
             send: aux(s),
         },
-        (Some(s), None) => MixerCmd::AddSend {
-            strip,
-            send: aux(s),
-        },
+        (Some(s), None) => {
+            make_way(h, strip, target, out)?;
+            MixerCmd::AddSend {
+                strip,
+                send: aux(s),
+            }
+        }
         (None, Some(index)) => {
-            send_curves_follow(h, strip, index)?;
+            if send_curves_follow(h, strip, index)? {
+                let m = h.doc().mixer();
+                let line = send_line(&m.strip(strip)?.name, &m.strip(target)?.name);
+                out.report
+                    .add(ItemKind::Changed, text::SEND_CURVES_GONE, Some(line));
+            }
             MixerCmd::RemoveSend { strip, index }
         }
         (None, None) => return Ok(()),
     };
     run(h, Command::Mixer(cmd))?;
     Ok(())
+}
+
+/// A [`text::SEND_CURVES_GONE`] detail.
+fn send_line(strip: &str, to: &str) -> String {
+    format!("Strip '{strip}': send to '{to}'")
 }
 
 /// Before `strip`'s send `index` is removed (Task 7 case B rulings):
@@ -2095,92 +2260,214 @@ fn send_curves_follow(h: &mut History, strip: StripId, index: usize) -> Result<b
     Ok(had)
 }
 
-fn same_plugin(a: &PluginRef, b: &PluginRef) -> bool {
-    a.format == b.format && a.id == b.id
+/// The plug-in slot `r` made.
+fn made(r: &CmdReport) -> Option<PluginInstanceId> {
+    r.created.iter().find_map(|id| match id {
+        AnyId::Plugin(p) => Some(*p),
+        _ => None,
+    })
+}
+
+/// A new slot as theirs' `from` is: its bypass, state and mapped values.
+fn settle(
+    h: &mut History,
+    cx: &Cx<'_>,
+    slot: PluginInstanceId,
+    from: &PluginSlot,
+) -> Result<(), ModelError> {
+    if from.bypass {
+        run(
+            h,
+            Command::Mixer(MixerCmd::SetBypass { slot, bypass: true }),
+        )?;
+    }
+    if let Some(bytes) = theirs_state(&cx.th.doc, from.id) {
+        run(h, Command::Mixer(MixerCmd::SetPluginState { slot, bytes }))?;
+    }
+    // An `Equalizer` theirs mapped onto the bundled EQ is all overlay
+    // (plan 6g Task 5).
+    if !from.params.is_empty() {
+        let params = from.params.iter().map(|(k, v)| (*k, *v)).collect();
+        run(
+            h,
+            Command::Mixer(MixerCmd::SetPluginParams { slot, params }),
+        )?;
+    }
+    Ok(())
 }
 
 /// Theirs' device list on ours' `strip` (Ruling 5): the EQ slot, then the
-/// inserts from the first that differs, each new slot with theirs' bypass
-/// and state (`SetPluginState`). A track's instrument belongs to its
-/// destination and is not changed here.
-fn devices(h: &mut History, cx: &Cx<'_>, strip: StripId, t: usize) -> Result<(), ModelError> {
-    let Some(from) = cx.th.identity.strips.get(t).and_then(|s| s.strip) else {
-        return Ok(());
+/// inserts, in theirs' order. A track's instrument belongs to its
+/// destination and is not changed here. Answers the slot of each of theirs'
+/// devices, by its place in theirs' list.
+///
+/// **A plug-in both sides have** ([`target::pair`]) keeps its slot, moved to
+/// its place, with all it had; what theirs changed on it is its bypass and
+/// state units' ([`strips`]). Every other one of theirs is a new slot with
+/// theirs' bypass and state, and every other one of ours goes. One that a
+/// file without EQ tags gives back as the first insert is still in the EQ
+/// slot.
+///
+/// **Built-in effects** are in no file, so theirs' list says nothing about
+/// them: each keeps its slot, right after the plug-in it followed
+/// ([`builtin_places`]). One in the EQ slot stays there; theirs' EQ is then
+/// the first plug-in of the inserts.
+fn devices(
+    h: &mut History,
+    cx: &Cx<'_>,
+    strip: StripId,
+    t: usize,
+) -> Result<Vec<Option<u64>>, ModelError> {
+    let Some(paired) = cx.plan.paired.get(&t) else {
+        return Ok(Vec::new());
     };
-    let Ok(ts) = cx.th.doc.mixer().strip(StripId(from)) else {
-        return Ok(());
-    };
-    let settle = |h: &mut History, r: &CmdReport, from: PluginInstanceId| {
-        let Some(slot) = r.created.iter().find_map(|id| match id {
-            AnyId::Plugin(p) => Some(*p),
-            _ => None,
-        }) else {
-            return Ok::<(), ModelError>(());
-        };
-        if cx.th.doc.plugin_slot(from).is_some_and(|s| s.bypass) {
-            run(
-                h,
-                Command::Mixer(MixerCmd::SetBypass { slot, bypass: true }),
-            )?;
-        }
-        if let Some(bytes) = theirs_state(&cx.th.doc, from) {
-            run(h, Command::Mixer(MixerCmd::SetPluginState { slot, bytes }))?;
-        }
-        // An `Equalizer` theirs mapped onto the bundled EQ is all overlay
-        // (plan 6g Task 5).
-        let params: Vec<(ParamId, f64)> = cx
-            .th
-            .doc
-            .plugin_slot(from)
-            .map(|s| s.params.iter().map(|(k, v)| (*k, *v)).collect())
-            .unwrap_or_default();
-        if !params.is_empty() {
-            run(
-                h,
-                Command::Mixer(MixerCmd::SetPluginParams { slot, params }),
-            )?;
-        }
-        Ok(())
+    let mut now = paired.ours.clone();
+    let from = cx.th.identity.strips.get(t).and_then(|s| s.strip);
+    let Some(ts) = from.and_then(|s| cx.th.doc.mixer().strip(StripId(s)).ok()) else {
+        return Ok(now);
     };
     let ours = h.doc().mixer().strip(strip)?.clone();
-    let eq_same = match (&ours.eq, &ts.eq) {
-        (Some(a), Some(b)) => same_plugin(&a.plugin, &b.plugin),
-        (None, None) => true,
-        _ => false,
+    // Theirs' own devices, each with ours' slot that it is.
+    let list: Vec<(&PluginSlot, Option<&PluginSlot>)> = target::own_slots(ts)
+        .zip(paired.ours.iter().skip(paired.instruments))
+        .map(|(s, id)| {
+            let is = |x: &&PluginSlot| Some(x.id.0) == *id;
+            (s, target::own_slots(&ours).find(is))
+        })
+        .collect();
+    let in_eq = |s: Option<&PluginSlot>| s.is_some() && s == ours.eq.as_ref();
+    let eq_stays = ours.eq.as_ref().is_some_and(target::is_builtin);
+    // Whether the first of them goes in the EQ slot.
+    let front = !eq_stays && (ts.eq.is_some() || list.first().is_some_and(|(_, o)| in_eq(*o)));
+    let mut slots: Vec<PluginInstanceId> = Vec::with_capacity(list.len());
+    // A new slot for theirs' `s`.
+    let fill = |h: &mut History, cmd: MixerCmd, s: &PluginSlot| {
+        let r = run(h, Command::Mixer(cmd))?;
+        let slot = made(&r).ok_or_else(|| ModelError::invalid("no plug-in slot was made"))?;
+        settle(h, cx, slot, s)?;
+        Ok::<_, ModelError>(slot)
     };
-    if !eq_same {
-        let r = run(
-            h,
-            Command::Mixer(MixerCmd::SetEq {
-                strip,
-                plugin: ts.eq.as_ref().map(|s| s.plugin.clone()),
-            }),
-        )?;
-        if let Some(e) = &ts.eq {
-            settle(h, &r, e.id)?;
+    let inserts = list.get(usize::from(front)..).unwrap_or_default();
+    let first = list.first().filter(|_| front);
+    if let Some(eq) = ours.eq.as_ref().filter(|_| !eq_stays) {
+        if inserts.iter().any(|(_, o)| *o == Some(eq)) {
+            let index = 0;
+            run(h, Command::Mixer(MixerCmd::EqToInsert { strip, index }))?;
+        } else if first.is_none_or(|(_, o)| *o != Some(eq)) {
+            let plugin = None;
+            run(h, Command::Mixer(MixerCmd::SetEq { strip, plugin }))?;
         }
     }
-    let common = ours
-        .inserts
+    if let Some((s, o)) = first {
+        slots.push(match o {
+            Some(o) => {
+                if !in_eq(Some(o)) {
+                    run(h, Command::Mixer(MixerCmd::InsertToEq { slot: o.id }))?;
+                }
+                o.id
+            }
+            None => {
+                let plugin = Some(s.plugin.clone());
+                fill(h, MixerCmd::SetEq { strip, plugin }, s)?
+            }
+        });
+    }
+    for s in ours.inserts.iter().filter(|s| !target::is_builtin(s)) {
+        if !list.iter().any(|(_, o)| *o == Some(s)) {
+            run(h, Command::Mixer(MixerCmd::RemoveInsert { slot: s.id }))?;
+        }
+    }
+    let mut builtins = builtin_places(&ours, &list, front);
+    let mut at = 0usize;
+    let stay = |h: &mut History, slot: PluginInstanceId, index: usize| {
+        let inserts = &h.doc().mixer().strip(strip)?.inserts;
+        if inserts.get(index).map(|s| s.id) != Some(slot) {
+            run(
+                h,
+                Command::Mixer(MixerCmd::MoveInsert { slot, strip, index }),
+            )?;
+        }
+        Ok::<(), ModelError>(())
+    };
+    for slot in builtins.remove(&None).unwrap_or_default() {
+        stay(h, slot, at)?;
+        at += 1;
+    }
+    for (i, (s, o)) in list.iter().enumerate().skip(usize::from(front)) {
+        slots.push(match o {
+            Some(o) => {
+                stay(h, o.id, at)?;
+                o.id
+            }
+            None => {
+                let (index, plugin) = (Some(at), s.plugin.clone());
+                let add = MixerCmd::AddInsert {
+                    strip,
+                    index,
+                    plugin,
+                };
+                fill(h, add, s)?
+            }
+        });
+        at += 1;
+        for slot in builtins.remove(&Some(i)).unwrap_or_default() {
+            stay(h, slot, at)?;
+            at += 1;
+        }
+    }
+    for (x, slot) in now.iter_mut().skip(paired.instruments).zip(slots) {
+        *x = Some(slot.0);
+    }
+    Ok(now)
+}
+
+/// Where each built-in insert of `ours` goes once theirs' plug-ins land:
+/// right after the plug-in it followed, or the nearest earlier one that is
+/// still there, by its place in `list` (theirs' own devices, each with ours'
+/// slot that it is); `None` for before every insert, and after the first
+/// of `list` when it goes in the EQ slot (`front`).
+///
+/// A plug-in of ours is still there when one of theirs' is its slot, else
+/// when a new one of theirs is the same plug-in (an `Equalizer` mapped onto
+/// it, which [`target::pair`] leaves alone).
+fn builtin_places(
+    ours: &Strip,
+    list: &[(&PluginSlot, Option<&PluginSlot>)],
+    front: bool,
+) -> BTreeMap<Option<usize>, Vec<PluginInstanceId>> {
+    let mut landed: BTreeMap<PluginInstanceId, usize> = list
         .iter()
-        .zip(ts.inserts.iter())
-        .take_while(|(a, b)| same_plugin(&a.plugin, &b.plugin))
-        .count();
-    for s in ours.inserts.iter().skip(common) {
-        run(h, Command::Mixer(MixerCmd::RemoveInsert { slot: s.id }))?;
+        .enumerate()
+        .filter_map(|(i, (_, o))| Some((o.as_ref()?.id, i)))
+        .collect();
+    let mut free: Vec<(usize, &PluginRef)> = list
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, o))| o.is_none())
+        .map(|(i, (s, _))| (i, &s.plugin))
+        .collect();
+    for o in target::own_slots(ours) {
+        let same = |t: &PluginRef| t.format == o.plugin.format && t.id == o.plugin.id;
+        if !landed.contains_key(&o.id)
+            && let Some(k) = free.iter().position(|(_, t)| same(t))
+        {
+            landed.insert(o.id, free.remove(k).0);
+        }
     }
-    for s in ts.inserts.iter().skip(common) {
-        let r = run(
-            h,
-            Command::Mixer(MixerCmd::AddInsert {
-                strip,
-                index: None,
-                plugin: s.plugin.clone(),
-            }),
-        )?;
-        settle(h, &r, s.id)?;
+    let place = |id: PluginInstanceId| {
+        let i = *landed.get(&id)?;
+        Some((!front || i > 0).then_some(i))
+    };
+    let mut out: BTreeMap<Option<usize>, Vec<PluginInstanceId>> = BTreeMap::new();
+    let mut after = ours.eq.as_ref().and_then(|e| place(e.id)).flatten();
+    for s in &ours.inserts {
+        if target::is_builtin(s) {
+            out.entry(after).or_default().push(s.id);
+        } else if let Some(at) = place(s.id) {
+            after = at;
+        }
     }
-    Ok(())
+    out
 }
 
 // ---------------------------------------------------------------- markers and maps
@@ -2327,8 +2614,8 @@ fn maps(h: &mut History, cx: &Cx<'_>) -> Result<(), ModelError> {
 
 /// Step 6 (Ruling 7): a track theirs deleted and ours did not change is
 /// removed; one holding what the file cannot carry, or a split track's
-/// part whose other part stays, is emptied of what the file carries. A
-/// bus is removed.
+/// part whose other part stays, is emptied of what the file carries, but
+/// never of a pattern or a use that plays one. A bus is removed.
 fn deletions(h: &mut History, cx: &Cx<'_>, out: &mut Out) -> Result<(), ModelError> {
     let mut gone: Vec<(u64, Vec<(usize, Outcome)>)> = Vec::new();
     for d in &cx.plan.decisions {
@@ -2351,6 +2638,8 @@ fn deletions(h: &mut History, cx: &Cx<'_>, out: &mut Out) -> Result<(), ModelErr
         let whole = parts.len() == lane_rows(cx, lane).len()
             && parts.iter().all(|(_, o)| *o == Outcome::Removed);
         if whole {
+            let held = builtin_strips(h.doc());
+            let track = h.doc().lane(cx.seq, LaneId(lane))?.name.clone();
             run(
                 h,
                 Command::Lane(LaneCmd::Remove {
@@ -2358,6 +2647,7 @@ fn deletions(h: &mut History, cx: &Cx<'_>, out: &mut Out) -> Result<(), ModelErr
                     lane: LaneId(lane),
                 }),
             )?;
+            builtins_gone(h.doc(), held, Some(&track), out);
             continue;
         }
         let mut events: BTreeSet<EventId> = parts
@@ -2373,6 +2663,10 @@ fn deletions(h: &mut History, cx: &Cx<'_>, out: &mut Out) -> Result<(), ModelErr
             .filter_map(|e| h.doc().event(*e).ok().and_then(|(e, _)| e.region))
             .collect();
         events.extend(owners);
+        // A hit's event is its pattern's region: a pattern stays.
+        let doc = h.doc();
+        let stays = |(e, _): (&Event, _)| event_has_pattern(doc, e);
+        events.retain(|e| !doc.event(*e).is_ok_and(stays));
         if !events.is_empty() {
             run(
                 h,
@@ -2382,6 +2676,7 @@ fn deletions(h: &mut History, cx: &Cx<'_>, out: &mut Out) -> Result<(), ModelErr
             )?;
         }
     }
+    let mut loops = Vec::new();
     for d in &cx.plan.decisions {
         cx.stop()?;
         if d.unit == Unit::Bus
@@ -2408,14 +2703,77 @@ fn deletions(h: &mut History, cx: &Cx<'_>, out: &mut Out) -> Result<(), ModelErr
                     out.report.add(
                         ItemKind::Changed,
                         text::SEND_CURVES_GONE,
-                        Some(format!("Strip '{name}': send to '{bus}'")),
+                        Some(send_line(&name, &bus)),
                     );
                 }
             }
+            let held = builtin_strips(h.doc());
+            loops.extend(loops_to(h.doc(), strip));
             run(h, Command::Mixer(MixerCmd::RemoveBus { strip }))?;
+            builtins_gone(h.doc(), held, None, out);
+        }
+    }
+    // All routing is as it stays: a loop that had to make way for a change on
+    // the way here has its output again. Else its bus is gone or feeds it.
+    for l in std::mem::take(&mut out.back) {
+        if h.doc().plugin_slot(l.slot).is_some() && set_output(h, &l, Some(l.output)).is_err() {
+            loops.push(((l.on, l.loop_), l.detail));
+        }
+    }
+    // One whose own bus went too is not back on it.
+    for ((from, _), detail) in loops {
+        if h.doc().mixer().strip(from).is_ok() {
+            let detail = Some(detail);
+            out.report.add(ItemKind::Changed, text::LOOPS_BACK, detail);
         }
     }
     Ok(())
+}
+
+/// A [`text::LOOPS_BACK`] detail; 0 is Loop 1.
+fn loop_line(on: &str, loop_: u8, to: &str) -> String {
+    format!("Strip '{on}': Loop {} to '{to}'", loop_ + 1)
+}
+
+/// The loops that go to `bus`, by their strip and loop, and how the report
+/// says it of each.
+fn loops_to(doc: &Document, bus: StripId) -> BTreeMap<(StripId, u8), String> {
+    let m = doc.mixer();
+    let edges = routing_edges(m).into_iter();
+    edges
+        .filter_map(|(from, to, kind)| match kind {
+            EdgeKind::Loop(_, i) if to == bus => {
+                let (on, to) = (&m.strip(from).ok()?.name, &m.strip(bus).ok()?.name);
+                Some(((from, i), loop_line(on, i, to)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The strips holding built-in effects, with their names.
+fn builtin_strips(doc: &Document) -> Vec<(StripId, String)> {
+    let holds = |s: &Strip| s.eq.iter().chain(s.inserts.iter()).any(target::is_builtin);
+    let strips = doc.mixer().strips().values().filter(|s| holds(s));
+    strips.map(|s| (s.id, s.name.clone())).collect()
+}
+
+/// Lists each strip of `held` a deletion (of `track`, or a bus) took away:
+/// the file could not say it held built-in effects.
+fn builtins_gone(doc: &Document, held: Vec<(StripId, String)>, track: Option<&str>, out: &mut Out) {
+    for (strip, name) in held {
+        if doc.mixer().strip(strip).is_err() {
+            let of = track
+                .filter(|t| *t != name)
+                .map(|t| format!(" (track '{t}')"))
+                .unwrap_or_default();
+            out.report.add(
+                ItemKind::Changed,
+                text::BUILTINS_GONE,
+                Some(format!("Strip '{name}'{of}")),
+            );
+        }
+    }
 }
 
 /// Every event a track part plays that the file carries.

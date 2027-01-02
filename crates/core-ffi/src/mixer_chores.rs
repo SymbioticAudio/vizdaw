@@ -14,10 +14,13 @@
 //! only when OK or not yet validated (so not turned off, blocklisted or
 //! missing) and of the kind the command needs.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::bundled;
 use crate::catalog::PluginKindTag;
 use crate::error::VizError;
 use crate::guard::ffi_guard;
+use crate::presets::PresetFile;
 use crate::snapshot::ParamRow;
 use crate::tracks;
 use core_control::registry::{
@@ -31,7 +34,7 @@ use core_model::command::{Command, GroupCmd, LaneCmd, MixerCmd};
 use core_model::diff::shown_name;
 use core_model::document::{Document, SlotOwner};
 use core_model::groups::{Link, VCA_MODES, group_gains, group_of, linked};
-use core_model::ids::{DestId, GroupId, LaneId, PluginInstanceId, SeqId, StripId, VcaId};
+use core_model::ids::{DestId, GroupId, LaneId, MediaId, PluginInstanceId, SeqId, StripId, VcaId};
 use core_model::mixer::{
     AuxSend, GAIN_FLOOR_DB, GAIN_MAX_DB, Output, ParamId, PluginFormat, PluginRef, Strip,
     StripKind, Swatch, vst3_class_id,
@@ -390,6 +393,36 @@ pub trait PluginLookup {
     fn has_sidechain_input(&self, _slot: PluginInstanceId) -> Option<bool> {
         None
     }
+    /// The user's preset `name` for `plugin`, for a preview; the refusal is
+    /// the sentence for the user.
+    fn own_preset(&self, plugin: &PluginRef, name: &str) -> Result<PresetFile, VizError> {
+        Err(no_preset(plugin, name))
+    }
+    /// Where the song is now, for a preview; `None` where nothing plays it.
+    fn playhead(&self) -> Option<crate::co_producer_branches::Playhead> {
+        None
+    }
+    /// What a bounce of `doc` would have to do without, for a preview; `Err`
+    /// while none may start.
+    fn missing(&self, _doc: &Document) -> Result<NotThere, VizError> {
+        Ok(NotThere::default())
+    }
+}
+
+/// The plug-ins that could not load, and the offline media.
+#[derive(Debug, Clone, Default)]
+pub struct NotThere {
+    pub(crate) slots: BTreeSet<PluginInstanceId>,
+    pub(crate) media: BTreeMap<MediaId, crate::media::OfflineReasonRow>,
+}
+
+/// `plugin` has no preset `name`.
+pub(crate) fn no_preset(plugin: &PluginRef, name: &str) -> VizError {
+    bad(format!(
+        "{} has no preset \"{}\".",
+        shown_name(&plugin.name),
+        shown_name(name)
+    ))
 }
 
 /// Whether [`commands_for`] builds `id`: one of [`MIXER_IDS`] but
@@ -1252,25 +1285,43 @@ pub fn commands_for(
             })]
         }
         "mixer.load_preset" => {
-            // Plugin-suite Task 6: every value of the preset, one step.
             let (slot, _) = slot_of(doc, id, args)?;
             let plugin = doc
                 .plugin_slot(slot)
                 .map(|s| s.plugin.clone())
                 .ok_or_else(|| bad(format!("This song has no slot {}.", slot.0)))?;
-            if plugin.format != PluginFormat::Builtin {
-                return Err(bad("Presets of that plug-in are not available here."));
+            if core_model::looper::is_looper(&plugin) {
+                return Err(bad(format!("{} has no presets.", plugin.name)));
             }
             let preset = need_text(id, args, "preset")?;
-            let params =
-                core_host::builtin::preset_values(&plugin.id, preset).ok_or_else(|| {
-                    bad(format!(
-                        "{} has no preset {}.",
-                        shown_name(&plugin.name),
-                        shown_name(preset)
-                    ))
-                })?;
-            vec![mix(MixerCmd::SetPluginParams { slot, params })]
+            let from = opt_text(id, args, "from")?;
+            // Plugin-suite Task 6: every value of the preset, one step.
+            let factory = (from != Some("yours") && plugin.format == PluginFormat::Builtin)
+                .then(|| core_host::builtin::preset_values(&plugin.id, preset))
+                .flatten();
+            if let Some(params) = factory {
+                return Ok(vec![mix(MixerCmd::SetPluginParams { slot, params })]);
+            }
+            if from == Some("factory") {
+                return Err(no_preset(&plugin, preset));
+            }
+            // The user's own: only a preview builds these, on its copy of
+            // the song. The real load gives it to the plug-in first
+            // (`Session::preset_load`).
+            let file = host.own_preset(&plugin, preset)?;
+            if host.params(slot).is_none() {
+                return Err(bad(format!(
+                    "The plug-in in slot {} is not running yet; read plugin_params again in a moment.",
+                    slot.0
+                )));
+            }
+            let bytes = file.state;
+            let mut cmds = vec![mix(MixerCmd::SetPluginState { slot, bytes })];
+            if !file.params.is_empty() {
+                let params = file.params.into_iter().collect();
+                cmds.push(mix(MixerCmd::SetPluginParams { slot, params }));
+            }
+            cmds
         }
         "mixer.remove_bus" => {
             let s = strip_of(doc, need_strip(id, args)?)?;

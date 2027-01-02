@@ -110,7 +110,9 @@ fn a_running_job_shows_its_progress_and_cancel_above_the_editors(cx: &mut TestAp
     let progress = s.expect("progress", "Importing audio\u{2026}");
     assert_eq!(progress["value"], "0.25", "{progress}");
     assert_eq!(progress["frame"]["width"], 120.0, "{progress}");
-    s.expect("text", "Importing audio\u{2026}");
+    let text = s.expect("text", "Importing audio\u{2026}");
+    // Its tooltip, for when the window cuts it off.
+    assert_eq!(text["value"], "Importing audio\u{2026}", "{text}");
     let cancel = s.expect("button", "Cancel");
     // Below the transport bar, above the editors' tool bar.
     let position = s.expect("textfield", "Position");

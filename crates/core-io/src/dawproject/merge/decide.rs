@@ -28,7 +28,8 @@
 //! Ruling 11), and each automation curve (by target, the strip given as
 //! its row in [`Matches::strips`]); a strip's level, pan, mute, solo,
 //! colour, name and output, each send (by target), its device list
-//! (formats and IDs, in order), and each device's bypass and state; each
+//! (formats and IDs, in order), and each device's bypass and state, found on
+//! each side by [`target::pair`], whatever the lists hold before it; each
 //! marker; the tempo map; the meter map; each song-info field. The import
 //! names an audio track's strip after the track, so theirs' name for it is
 //! the file's channel name (`Origins::channel_names`).
@@ -37,9 +38,11 @@
 //! [`text::NOT_APPLIED`] as [`Outcome::Conflict`]s, so none counts as
 //! applied:
 //! - theirs' automation curves on a track that plays its own loop, its
-//!   own length or with play quantize (the reason is in the detail): the
-//!   export's tick transform has no inverse. Theirs' notes and regions on
-//!   such a track are a take conflict instead ([`text::CONFLICT_TAKE`]);
+//!   own length, with play quantize or with a pattern (the reason is in the
+//!   detail): the export's transform has no inverse. Theirs' notes and
+//!   regions on such a track are a take conflict instead
+//!   ([`text::THEIRS_TAKE`], or [`text::CONFLICT_TAKE`] when ours
+//!   changed the track too);
 //! - theirs' curves on sends and plug-in parameters when the file was
 //!   matched without VizDAW's tags (a track or strip paired by name or
 //!   order, [`text::CURVES_UNMATCHED`]): ours' stay as they are (Task 7
@@ -47,7 +50,14 @@
 //! - theirs' curves whose strip, send or plug-in ours does not hold
 //!   ([`text::missing_target`]);
 //! - theirs' instrument swap ([`Unit::Instrument`]);
-//! - a device state theirs dropped (no command clears one).
+//! - a device state theirs dropped (no command clears one);
+//! - whatever would change a locked track of ours ([`text::track_locked`]):
+//!   its deletion, name, notes, regions and curves, alternate takes too.
+//!   Its strip merges as any other, but a send or bus theirs removed stays
+//!   when that would delete or renumber the track's points.
+//!
+//! An edit inside a used sequence that would change a locked track there
+//! refuses the whole merge ([`text::sequence_locked`]).
 //!
 //! A send or output theirs aims at a bus ours deleted is
 //! [`Outcome::DeletedHere`]: the send is not made; a matched strip keeps
@@ -59,7 +69,7 @@
 //! keeps ours ([`Outcome::Ours`]), listed under [`text::VST_KEPT`].
 
 use super::matching::{Matched, MatchedBy, Matches, match_all, notes, regions};
-use super::target::{self, Holds, Missing, PluginAt};
+use super::target::{self, Holds, Missing, Paired, PluginAt};
 use super::text;
 use super::theirs::Theirs;
 use super::{LEVEL_DB, NOTE_TICKS, PAN, VALUE, normalised};
@@ -71,10 +81,13 @@ use crate::dawproject::record::{
 };
 use crate::dawproject::units::nearest_swatch;
 use crate::report::{ItemKind, Report};
+use core_model::automation::AutomationTarget;
 use core_model::document::Document;
-use core_model::event::EventBody;
+use core_model::error::ModelError;
+use core_model::event::{Event, EventBody};
 use core_model::ids::{EventId, LaneId, SeqId, StripId};
 use core_model::lane::Lane;
+use core_model::query::{event_has_pattern, lane_has_pattern};
 use core_model::time::PPQ;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::hash::Hash;
@@ -103,9 +116,9 @@ pub enum Unit {
     /// A track strip's instrument (format and ID). The merge never changes
     /// it: theirs' swap is listed under [`text::NOT_APPLIED`].
     Instrument,
-    /// One device's bypass, by its place in base's list.
+    /// One device's bypass, by its place in theirs' list.
     Bypass(usize),
-    /// One device's state, by its place in base's list.
+    /// One device's state, by its place in theirs' list.
     State(usize),
     /// One automation curve of a track: its target, with the strip given
     /// as its row in [`Matches::strips`] (`"fader 0"`, `"param 0 1 7"`).
@@ -185,6 +198,9 @@ pub struct Decision {
     pub ours: Option<String>,
     /// Theirs' value as the app shows it, when theirs has one.
     pub theirs: Option<String>,
+    /// A take conflict only theirs changed: ours plays what the merge does
+    /// not edit ([`text::THEIRS_TAKE`]).
+    pub there_only: bool,
 }
 
 /// The preview's counts (Ruling 15).
@@ -199,10 +215,12 @@ pub struct MergePreview {
     /// [`Outcome::Removed`].
     pub removed: u32,
     /// [`Outcome::Conflict`], [`Outcome::KeptEmpty`],
-    /// [`Outcome::DeletedThere`] and [`Outcome::DeletedHere`].
+    /// [`Outcome::DeletedThere`] and [`Outcome::DeletedHere`], and each
+    /// looped region kept ([`text::LOOPS_KEPT`]).
     pub conflicts: u32,
     /// One line per conflict, in decision order: a setting's
-    /// [`text::conflict_setting`] detail, else the decision's `what`.
+    /// [`text::conflict_setting`] detail, else the decision's `what`; then
+    /// the looped regions kept ([`text::LOOPS_KEPT`]).
     pub conflict_lines: Vec<String>,
 }
 
@@ -227,6 +245,9 @@ pub struct MergePlan {
     /// that play elsewhere. The alternate takes are listed when the merge
     /// is applied.
     pub report: Report,
+    /// The devices of each strip ours and theirs both have, matched, by the
+    /// strip's place in theirs' projection.
+    pub(super) paired: BTreeMap<usize, Paired>,
 }
 
 /// Decides every unit (Rulings 5, 7, 11). Units unchanged on both sides
@@ -234,6 +255,8 @@ pub struct MergePlan {
 /// its export ID), so the report notes [`text::SNAPSHOT_CHOSEN`].
 /// `Refused(SEQUENCE_GONE)` when `ours` no longer has the snapshot's
 /// sequence.
+/// `Refused` with [`text::sequence_locked`] when theirs' edit would change a
+/// locked track inside a used sequence.
 pub fn plan(
     base: Snapshot,
     theirs: Theirs,
@@ -305,11 +328,15 @@ pub fn plan(
         strip_labels: Vec::new(),
         out: Vec::new(),
         vst: Vec::new(),
+        paired: BTreeMap::new(),
     };
     d.strip_labels = d.labels();
+    d.paired = d.pairs();
     for row in 0..matches.tracks.len() {
         stop(cancel)?;
+        let from = d.out.len();
         d.track(row);
+        d.keep_locked(row, from);
         let Some(t) = matches.tracks.get(row).and_then(|r| r.theirs) else {
             continue;
         };
@@ -323,6 +350,7 @@ pub fn plan(
     for row in 0..matches.strips.len() {
         d.strip(row);
     }
+    d.keep_locked_sends();
     d.unplaced_curves();
     stop(cancel)?;
     for row in 0..matches.markers.len() {
@@ -354,7 +382,15 @@ pub fn plan(
         }
     }
     let decisions = d.out;
-    held_lines(&settled, &theirs, &matches, &decisions, &mut report);
+    let paired = d.paired;
+    let left = d.not_applied;
+    held_lines(
+        &settled,
+        &theirs,
+        &matches,
+        (&decisions, &left),
+        &mut report,
+    );
     let mut plan = MergePlan {
         base,
         theirs,
@@ -362,10 +398,21 @@ pub fn plan(
         decisions,
         preview,
         report,
+        paired,
     };
     stop(cancel)?;
     let lines = dry_run(&plan, ours, cancel);
     stop(cancel)?;
+    let lines = lines?;
+    // A looped region that cannot take theirs' change is kept as it is
+    // here: a conflict no decision has.
+    for i in lines.items.iter().filter(|i| i.what == text::LOOPS_KEPT) {
+        let n = u32::try_from(i.count).unwrap_or(u32::MAX);
+        plan.preview.conflicts = plan.preview.conflicts.saturating_add(n);
+        plan.preview
+            .conflict_lines
+            .extend(i.details.iter().cloned());
+    }
     plan.report.merge(lines);
     stop(cancel)?;
     Ok(plan)
@@ -772,12 +819,13 @@ fn same_regions(a: (&PTrack, &TrackIds), b: (&PTrack, &TrackIds, &Origins)) -> b
 /// [`held`]'s settle lines, each under the import's line for crossfades it
 /// could not keep (`import::CROSSFADES_PLAIN`), for the regions the merge
 /// takes from theirs: on a track whose regions are theirs or a conflict
-/// take, or a track theirs added.
+/// take, or a track theirs added; never one of `left`, the decisions not
+/// applied.
 fn held_lines(
     settled: &[(EventId, String)],
     theirs: &Theirs,
     matches: &Matches,
-    decisions: &[Decision],
+    (decisions, left): (&[Decision], &BTreeSet<usize>),
     report: &mut Report,
 ) {
     for (event, line) in settled {
@@ -792,8 +840,9 @@ fn held_lines(
         let Some(row) = matches.tracks.iter().position(|m| m.theirs == Some(t)) else {
             continue;
         };
-        let taken = decisions.iter().any(|d| {
+        let taken = decisions.iter().enumerate().any(|(at, d)| {
             d.row == row
+                && !left.contains(&at)
                 && match d.unit {
                     Unit::Regions => matches!(d.outcome, Outcome::Theirs | Outcome::Conflict),
                     Unit::Track => d.outcome == Outcome::Added,
@@ -813,36 +862,62 @@ fn held_lines(
 /// The Ruling 8 lines (private copies, uses unrolled, edits that play
 /// elsewhere) `plan`'s merge would list, from a dry run of the apply on a
 /// clone of `ours` (Task 6b fix round 1), so the preview lists what the
-/// merge will. Only edits inside uses make them: without a `Theirs` notes,
-/// regions or curve decision there is nothing to run. A failing dry run
-/// lists nothing (the real apply reports the failure); `cancel` stops it
+/// merge will. Only edits inside uses and deletions make them: without a
+/// `Theirs` notes, regions or curve decision, or a bus or track `Removed`,
+/// there is nothing to run. A dry run a locked track refuses is the plan's
+/// refusal, so the preview promises nothing the merge will not do; one that
+/// fails otherwise lists nothing (the real apply reports the failure).
+/// `cancel` stops it
 /// midway (and `plan` then answers `Cancelled`). Each line keeps the real
 /// apply's count, past the details it keeps (Task 7).
-fn dry_run(plan: &MergePlan, ours: &Document, cancel: &AtomicBool) -> Report {
+fn dry_run(plan: &MergePlan, ours: &Document, cancel: &AtomicBool) -> Result<Report, IoError> {
     let mut out = Report::default();
-    // A bus removed may take ours' send curves with it
-    // (`text::SEND_CURVES_GONE`).
+    // A send or a bus removed may take ours' send curves with it
+    // (`text::SEND_CURVES_GONE`), a bus sends loops back to their channel
+    // (`text::LOOPS_BACK`), and a bus or a track its strip's built-in
+    // effects (`text::BUILTINS_GONE`). A new output or send may send loops back
+    // too.
     let edits = plan.decisions.iter().any(|d| {
         (d.outcome == Outcome::Theirs
-            && matches!(d.unit, Unit::Notes | Unit::Regions | Unit::Automation(_)))
-            || (d.outcome == Outcome::Removed && d.unit == Unit::Bus)
+            && matches!(
+                d.unit,
+                Unit::Notes | Unit::Regions | Unit::Automation(_) | Unit::Send(_)
+            ))
+            || (d.outcome == Outcome::Removed && matches!(d.unit, Unit::Bus | Unit::Track))
     });
-    if !edits {
-        return out;
+    // Any change may move the end of a loop until the next region (the
+    // song's length does), and it may be written out.
+    let loops = !plan.decisions.is_empty() && super::apply::any_fill(ours, SeqId(plan.base.seq));
+    let routed = || {
+        let edges = core_model::mixer_rules::routing_edges(ours.mixer());
+        let mut kinds = edges.iter().map(|(.., kind)| kind);
+        kinds.any(|k| matches!(k, core_model::mixer_rules::EdgeKind::Loop(..)))
+    };
+    let outputs = plan
+        .decisions
+        .iter()
+        .any(|d| d.outcome == Outcome::Theirs && matches!(d.unit, Unit::Strip(StripField::Output)));
+    if !edits && !loops && !(outputs && routed()) {
+        return Ok(out);
     }
     let mut h = core_model::history::History::new(ours.clone());
     let mut report = Report::default();
-    if h.begin(super::apply::LABEL).is_err()
-        || super::apply::apply_merge_until(&mut h, plan, "0000-00-00", &mut report, cancel).is_err()
-    {
-        return out;
+    let ran = h.begin(super::apply::LABEL).and_then(|()| {
+        super::apply::apply_merge_until(&mut h, plan, "0000-00-00", &mut report, cancel)
+    });
+    match ran {
+        Ok(()) => {}
+        Err(e @ (ModelError::TrackLocked { .. } | ModelError::Refused(_))) => {
+            return Err(IoError::Refused(e.to_string()));
+        }
+        Err(_) => return Ok(out),
     }
     out.items = report
         .items
         .into_iter()
         .filter(|i| super::apply::APPLIED_LINES.contains(&i.what.as_str()))
         .collect();
-    out
+    Ok(out)
 }
 
 // ---------------------------------------------------------------- sides
@@ -1261,7 +1336,7 @@ fn target_kind(target: &str) -> &'static str {
 /// the buses theirs adds (step 1); ours' sends and those the strip step
 /// adds (a [`Unit::Send`] decided [`Outcome::Theirs`]), and an added bus's
 /// own; ours' device slots, held to the slot theirs' came from
-/// ([`target::pick`]), or theirs' device list where it lands
+/// ([`target::very_slot`]), or theirs' device list where it lands
 /// ([`Unit::Devices`] decided [`Outcome::Theirs`]).
 struct Leaves<'d, 'a>(&'d Decider<'a>);
 
@@ -1306,33 +1381,12 @@ impl Holds for Leaves<'_, '_> {
 
     fn slot(&self, (row, _): (usize, ()), at: &PluginAt) -> Option<()> {
         let d = self.0;
-        let r = d.m.strips.get(row)?;
-        let (o, t) = (r.ours?, r.theirs?);
-        let (os, ts) = (d.strip_of(Side::Ours, o)?, d.strip_of(Side::Theirs, t)?);
-        let (oi, ti) = (d.ours_strips.strips.get(o)?, d.theirs_strips.strips.get(t)?);
-        if d.decided(&Unit::Devices, row, Outcome::Theirs) {
-            // The strip step gives ours theirs' list (ours' instrument
-            // stays): the slot it makes for theirs' device.
-            let keep = os.devices.len().saturating_sub(own_devices(d.ours_doc, oi));
-            let skip = ts
-                .devices
-                .len()
-                .saturating_sub(own_devices(d.theirs_doc, ti));
-            let after = target::landed(&os.devices, keep, &ts.devices, skip);
-            let ids: Vec<u64> = (0..after.len() as u64).collect();
-            return target::find(&after, &ids, at).map(|_| ());
-        }
-        let origin = target::origin_of(ts, ti, d.theirs_origins, at);
-        target::pick(&os.devices, &oi.devices, at, origin).map(|_| ())
+        let t = d.m.strips.get(row)?.theirs?;
+        let paired = d.paired.get(&t)?;
+        let k = paired.place(at)?;
+        (paired.lands || target::very_slot(k, paired, t, d.theirs_strips, d.theirs_origins))
+            .then_some(())
     }
-}
-
-/// How many of a strip's devices are its own (EQ slot and inserts, after
-/// its track's instrument), in `doc`.
-fn own_devices(doc: &Document, ids: &StripIds) -> usize {
-    ids.strip
-        .and_then(|s| doc.mixer().strip(StripId(s)).ok())
-        .map_or(0, |s| s.eq.iter().count() + s.inserts.len())
 }
 
 /// A send's level, pre-fader and enabled.
@@ -1375,6 +1429,17 @@ struct Decider<'a> {
     /// The details for `text::VST_KEPT`, each with the name the import
     /// listed under `import::VST` (a VST2 plug-in's).
     vst: Vec<(String, Option<String>)>,
+    /// [`MergePlan::paired`].
+    paired: BTreeMap<usize, Paired>,
+}
+
+/// How theirs' device list on a strip is decided.
+struct ListChange<'a> {
+    /// The rule table's result, or [`Outcome::Ours`] with `unhosted`.
+    outcome: Option<Outcome>,
+    /// Ruling 10: the effects theirs' changed list names that VizDAW cannot
+    /// host, other than ones base already had.
+    unhosted: Vec<&'a (String, Option<String>)>,
 }
 
 impl<'a> Decider<'a> {
@@ -1435,6 +1500,7 @@ impl<'a> Decider<'a> {
             what,
             ours,
             theirs,
+            there_only: false,
         });
     }
 
@@ -1517,7 +1583,15 @@ impl<'a> Decider<'a> {
         };
         let strips = &self.side(s).strips;
         for (target, points) in &t.automation {
-            let key = target::key(target, s as usize, |c| self.skey(s, c), strips);
+            let named = |c: usize| match s {
+                Side::Theirs => Some(self.paired.get(&c)?.at.as_slice()),
+                Side::Base => {
+                    let t = self.m.strips.get(self.skey(s, c)?)?.theirs?;
+                    Some(self.paired.get(&t)?.base_at.as_slice())
+                }
+                Side::Ours => None,
+            };
+            let key = target::key(target, s as usize, |c| self.skey(s, c), strips, named);
             out.entry(key).or_insert(points.as_slice());
         }
         out
@@ -1580,6 +1654,14 @@ impl<'a> Decider<'a> {
                 } else {
                     Outcome::Removed
                 };
+                let whole = if out == Outcome::KeptEmpty
+                    && self.keeps_pattern(o)
+                    && self.locked(o).is_none()
+                {
+                    text::patterns_stay(&whole)
+                } else {
+                    whole
+                };
                 self.push(Unit::Track, row, out, whole);
             }
             (Some(b), Some(t), None) => {
@@ -1598,6 +1680,133 @@ impl<'a> Decider<'a> {
             (None, Some(t), Some(o)) => self.twin_track(row, &name, t, o),
             _ => {}
         }
+    }
+
+    /// When ours' track of row `row` is locked, the row's decisions (those
+    /// `from` on) that would change it become [`text::NOT_APPLIED`]
+    /// conflicts, the lock in their `what`. The apply makes no alternate
+    /// take on a locked track.
+    fn keep_locked(&mut self, row: usize, from: usize) {
+        let ours = self.m.tracks.get(row).and_then(|r| r.ours);
+        let Some(lane) = ours.and_then(|o| self.locked(o)) else {
+            return;
+        };
+        let why = text::track_locked(&lane.name);
+        for (at, d) in self.out.iter_mut().enumerate().skip(from) {
+            let take = matches!(d.unit, Unit::Notes | Unit::Regions);
+            match d.outcome {
+                Outcome::Theirs => {}
+                Outcome::Conflict if take => {}
+                // The points of a send whose bus goes: a locked track keeps
+                // both ([`Decider::keep_locked_sends`]).
+                Outcome::Removed if matches!(d.unit, Unit::Automation(_)) => continue,
+                Outcome::Removed | Outcome::KeptEmpty => {
+                    d.what.push_str(": deleted in the other DAW");
+                    self.plain.insert(at);
+                }
+                // Ours stays as it is without the lock too.
+                _ => continue,
+            }
+            d.outcome = Outcome::Conflict;
+            d.what = format!("{} ({why})", d.what);
+            self.not_applied.insert(at);
+        }
+    }
+
+    /// A send theirs removed, alone or with its bus, stays when a locked
+    /// track holds points on it or on a later send of its strip: removing it
+    /// would delete the first and renumber the others. So does the bus. Each
+    /// becomes a [`text::NOT_APPLIED`] conflict. With a bus that stays, so do
+    /// the other sends to it whose automation ours changed, and every curve.
+    fn keep_locked_sends(&mut self) {
+        let mut kept = Vec::new();
+        let mut buses = BTreeSet::new();
+        for (at, d) in self.out.iter().enumerate() {
+            let on = match (&d.unit, d.outcome) {
+                (Unit::Send(to), Outcome::Theirs | Outcome::Conflict)
+                    if !self.theirs_sends(d.row, *to) =>
+                {
+                    let ends = self.ours_strip(d.row).zip(self.ours_strip(*to));
+                    ends.and_then(|(from, to)| self.send_held(from, to))
+                }
+                (Unit::Bus, Outcome::Removed) => self.ours_strip(d.row).and_then(|bus| {
+                    let mut strips = self.ours_doc.mixer().strips().keys();
+                    strips.find_map(|from| self.send_held(*from, bus))
+                }),
+                _ => None,
+            };
+            kept.extend(on.map(|track| (at, text::track_locked(track))));
+        }
+        for (at, why) in kept {
+            let Some(d) = self.out.get_mut(at) else {
+                continue;
+            };
+            if d.unit == Unit::Bus {
+                d.what.push_str(": deleted in the other DAW");
+                self.plain.insert(at);
+                buses.insert(d.row);
+            }
+            d.outcome = Outcome::Conflict;
+            d.what = format!("{} ({why})", d.what);
+            self.not_applied.insert(at);
+        }
+        let mut stay = Vec::new();
+        for (at, d) in self.out.iter().enumerate() {
+            match (&d.unit, d.outcome) {
+                (Unit::Send(to), Outcome::Theirs)
+                    if buses.contains(to)
+                        && !self.theirs_sends(d.row, *to)
+                        && self.send_curves_changed(d.row, *to) =>
+                {
+                    stay.push((at, Outcome::Conflict));
+                }
+                (Unit::Automation(key), Outcome::Removed)
+                    if target::send_of(key).is_some_and(|(_, k)| buses.contains(&k)) =>
+                {
+                    stay.push((at, Outcome::Ours));
+                }
+                _ => {}
+            }
+        }
+        for (at, outcome) in stay {
+            if let Some(d) = self.out.get_mut(at) {
+                d.outcome = outcome;
+            }
+        }
+    }
+
+    /// Ours' strip of strip row `row`.
+    fn ours_strip(&self, row: usize) -> Option<StripId> {
+        let o = self.m.strips.get(row)?.ours?;
+        self.ours_strips.strips.get(o)?.strip.map(StripId)
+    }
+
+    /// Whether theirs' strip of row `row` sends to strip row `to`.
+    fn theirs_sends(&self, row: usize, to: usize) -> bool {
+        let t = self.m.strips.get(row).and_then(|r| r.theirs);
+        t.and_then(|t| self.strip_of(Side::Theirs, t))
+            .is_some_and(|s| {
+                let mut sends = s.sends.iter();
+                sends.any(|x| self.skey(Side::Theirs, x.0) == Some(to))
+            })
+    }
+
+    /// The locked track, of any sequence and by a point in any take, that
+    /// removing `from`'s first send to `to` would change.
+    fn send_held(&self, from: StripId, to: StripId) -> Option<&'a str> {
+        let mut sends = self.ours_doc.mixer().strip(from).ok()?.sends.iter();
+        let first = sends.position(|s| s.target == to)?;
+        let moves = |e: &Event| match e.body {
+            EventBody::Automation {
+                target: AutomationTarget::SendLevel(strip, i),
+                ..
+            } => strip == from && usize::from(i.0) >= first,
+            _ => false,
+        };
+        let sequences = self.ours_doc.sequences().values();
+        let mut locked = sequences.flat_map(|s| &s.lanes).filter(|l| l.locked);
+        let holds = |l: &&Lane| l.takes.iter().any(|t| t.events.values().any(moves));
+        locked.find(holds).map(|l| l.name.as_str())
     }
 
     /// A track new on both sides with one name and type (`pair_twins`):
@@ -1653,28 +1862,44 @@ impl<'a> Decider<'a> {
             |x, y| x == y,
             |x| (*x).clone(),
         );
-        // A track that plays with its own loop, length or play quantize:
-        // the export's tick transform has no inverse, so a change of
-        // theirs is a take conflict (notes, regions) or not applied
+        // A track that plays with its own loop, length or play quantize,
+        // or with a pattern: the export's transform has no inverse, so a
+        // change of theirs is a take conflict (notes, regions) or not applied
         // (automation), never edits (Task 6 fix round 1, C1).
         let why = self.transformed(o);
         let fixed = why.is_some();
+        // The second value: only theirs changed it.
         let take = |out: Outcome| match out {
-            Outcome::Theirs if fixed => Outcome::Conflict,
-            out => out,
+            Outcome::Theirs if fixed => (Outcome::Conflict, true),
+            out => (out, false),
+        };
+        // A pattern's hits look like notes that could be edited, so the
+        // reason is given; of a locked track the lock is the reason.
+        let locked = self.locked(o).is_some();
+        let part = |what: &str, out: &Outcome, there_only: bool| {
+            let mut what = format!("Track '{name}': {what}");
+            if there_only {
+                what = text::there_only(&what);
+            }
+            match why {
+                Some(why) if why == text::WITH_PATTERN && *out == Outcome::Conflict && !locked => {
+                    text::track_plays(&what, why)
+                }
+                _ => what,
+            }
         };
         let notes_of = |x: &PTrack| count(x.notes_played.len(), "note", "notes");
         if let Some(out) = outcome(notes_eq(bt, tt), notes_eq(bt, ot), || notes_eq(ot, tt)) {
-            let out = take(out);
-            let what = format!("Track '{name}': notes");
-            self.push_with(
-                Unit::Notes,
+            let (outcome, there_only) = take(out);
+            self.out.push(Decision {
+                unit: Unit::Notes,
                 row,
-                out,
-                what,
-                Some(notes_of(ot)),
-                Some(notes_of(tt)),
-            );
+                what: part("notes", &outcome, there_only),
+                outcome,
+                ours: Some(notes_of(ot)),
+                theirs: Some(notes_of(tt)),
+                there_only,
+            });
         }
         let regions_of = |x: &PTrack| count(x.regions.len(), "region", "regions");
         let (rb, ro, rt) = (
@@ -1683,16 +1908,16 @@ impl<'a> Decider<'a> {
             self.regions_eq((Side::Ours, o), (Side::Theirs, t)),
         );
         if let Some(out) = outcome(rb, ro, || rt) {
-            let out = take(out);
-            let what = format!("Track '{name}': regions");
-            self.push_with(
-                Unit::Regions,
+            let (outcome, there_only) = take(out);
+            self.out.push(Decision {
+                unit: Unit::Regions,
                 row,
-                out,
-                what,
-                Some(regions_of(ot)),
-                Some(regions_of(tt)),
-            );
+                what: part("regions", &outcome, there_only),
+                outcome,
+                ours: Some(regions_of(ot)),
+                theirs: Some(regions_of(tt)),
+                there_only,
+            });
         }
         let curves = [
             self.curves(Side::Base, b),
@@ -1708,6 +1933,20 @@ impl<'a> Decider<'a> {
                 _ => false,
             };
             let what = format!("Track '{name}': {} automation", target_kind(target));
+            // Ours changed the curve of a send to a bus that goes: it is not
+            // kept, it goes with the send ([`text::SEND_CURVES_GONE`]).
+            if v[2].is_some()
+                && !eq(&v[0], &v[2])
+                && target::send_of(target).is_some_and(|(_, k)| self.goes(k))
+            {
+                self.push(
+                    Unit::Automation(target.clone()),
+                    row,
+                    Outcome::Removed,
+                    what,
+                );
+                continue;
+            }
             // Task 7 case B rulings: matched by name or order, a send's or
             // plug-in's curve may be another's; theirs' change is listed and
             // ours' curve stays as it is.
@@ -1719,6 +1958,10 @@ impl<'a> Decider<'a> {
                 }
                 continue;
             }
+            // The curve went with its plug-in there; the plug-in stays here.
+            if v[1].is_none() && v[2].is_some() && self.kept_plugin(target) {
+                continue;
+            }
             let Some(out) = outcome_of(&v, eq) else {
                 continue;
             };
@@ -1727,12 +1970,24 @@ impl<'a> Decider<'a> {
             if let Some(why) = why
                 && out == Outcome::Theirs
             {
-                let what = format!("{what} (the track plays {why})");
+                let what = text::track_plays(&what, why);
                 self.push_not_applied(unit, row, what, ours, theirs);
             } else {
                 self.push_with(unit, row, out, what, ours, theirs);
             }
         }
+    }
+
+    /// Whether curve `key` is on a plug-in theirs' list no longer has, while
+    /// the merge keeps ours' list ([`Unit::Devices`] says so).
+    fn kept_plugin(&self, key: &str) -> bool {
+        let Some((row, at)) = target::plugin_of(key) else {
+            return false;
+        };
+        let strip = self.m.strips.get(row).and_then(|r| r.theirs);
+        strip
+            .and_then(|t| self.paired.get(&t))
+            .is_some_and(|p| !p.lands && !p.at.contains(&at))
     }
 
     /// Theirs' curves decided [`Outcome::Theirs`] whose target ours, as
@@ -1806,15 +2061,43 @@ impl<'a> Decider<'a> {
             || (words.first() == Some(&"send") && strip(2))
     }
 
-    /// Why ours' lane of ours track `o` has ticks the export transformed
-    /// beyond undoing ("its own loop", "its own length", "with play
-    /// quantize"); `None` when it has not (a play shift can be undone, and
-    /// is).
+    /// Whether ours track `o`, emptied, keeps a pattern or a use that plays
+    /// one. Of a split track the notes part does; the audio part only when
+    /// such a use plays its audio.
+    fn keeps_pattern(&self, o: usize) -> bool {
+        let (doc, [_, _, ours]) = (self.ours_doc, self.ids);
+        let Some(ids) = ours.get(o) else {
+            return false;
+        };
+        let audio = self.track_of(Side::Ours, o).is_some_and(|t| t.audio);
+        if audio && ours.iter().filter(|x| x.lane == ids.lane).count() > 1 {
+            return ids.regions.iter().any(|at| {
+                doc.event(EventId(at.top))
+                    .is_ok_and(|(e, _)| event_has_pattern(doc, e))
+            });
+        }
+        doc.lane(self.seq, LaneId(ids.lane))
+            .is_ok_and(|l| lane_has_pattern(doc, l))
+    }
+
+    /// Ours' lane of ours track `o`, when it is locked.
+    fn locked(&self, o: usize) -> Option<&Lane> {
+        let ids = self.ids_of(Side::Ours, o)?;
+        let lane = self.ours_doc.lane(self.seq, LaneId(ids.lane)).ok()?;
+        lane.locked.then_some(lane)
+    }
+
+    /// Why ours' lane of ours track `o` plays what the export transformed
+    /// beyond undoing ("with a pattern", "its own loop", "its own length",
+    /// "with play quantize"); `None` when it does not (a play shift can be
+    /// undone, and is).
     fn transformed(&self, o: usize) -> Option<&'static str> {
         let l = self
             .ids_of(Side::Ours, o)
             .and_then(|ids| self.ours_doc.lane(self.seq, LaneId(ids.lane)).ok())?;
-        if l.looped {
+        if lane_has_pattern(self.ours_doc, l) {
+            Some(text::WITH_PATTERN)
+        } else if l.looped {
             Some("its own loop")
         } else if l.play_quantize.is_some() {
             Some("with play quantize")
@@ -1845,6 +2128,7 @@ impl<'a> Decider<'a> {
             || lane.length.is_some()
             || lane.looped
             || self.uses_shared(lane)
+            || lane_has_pattern(self.ours_doc, lane)
     }
 
     /// Whether `lane` uses a sequence used outside the exported sequence
@@ -1994,6 +2278,92 @@ impl<'a> Decider<'a> {
         ]
     }
 
+    /// Every strip ours and theirs both have, its devices matched, and
+    /// whether theirs' list lands ([`Unit::Devices`] decided
+    /// [`Outcome::Theirs`]).
+    fn pairs(&self) -> BTreeMap<usize, Paired> {
+        let known: BTreeSet<u64> = self
+            .base_strips
+            .iter()
+            .flat_map(|b| b.strips.iter())
+            .flat_map(|s| s.devices.iter().copied())
+            .collect();
+        let side = |s: Side, i: usize, ids: &'a Identity, doc: &'a Document| {
+            let ids = ids.strips.get(i)?;
+            Some(target::Side {
+                strip: doc.mixer().strip(StripId(ids.strip?)).ok()?,
+                devices: &self.strip_of(s, i)?.devices,
+                ids: &ids.devices,
+            })
+        };
+        let base = |b: usize| {
+            let ids = self.base_strips.and_then(|s| s.strips.get(b));
+            Some(target::BaseSide {
+                devices: &self.strip_of(Side::Base, b)?.devices,
+                ids: ids.map(|s| s.devices.as_slice()).unwrap_or_default(),
+                instruments: self.instruments(Side::Base, b),
+            })
+        };
+        let mut out = BTreeMap::new();
+        for r in &self.m.strips {
+            let (Some(t), Some(o)) = (r.theirs, r.ours) else {
+                continue;
+            };
+            let (Some(ours), Some(theirs)) = (
+                side(Side::Ours, o, self.ours_strips, self.ours_doc),
+                side(Side::Theirs, t, self.theirs_strips, self.theirs_doc),
+            ) else {
+                continue;
+            };
+            let mut paired = Paired::new(
+                r.base.and_then(base),
+                ours,
+                theirs,
+                self.theirs_origins,
+                &known,
+            );
+            if let Some(b) = r.base {
+                paired.lands = self.list_change(b, t, &paired).outcome == Some(Outcome::Theirs);
+            }
+            out.insert(t, paired);
+        }
+        out
+    }
+
+    /// Decides the device lists of base's strip `b`, theirs' `t` and ours',
+    /// matched as `paired` says: a new order of one plug-in's slots, as the
+    /// file's tags show it, is a change too.
+    fn list_change(&self, b: usize, t: usize, paired: &Paired) -> ListChange<'a> {
+        let [bt, bo, to] = paired.same;
+        let had = |id: &String| {
+            self.strip_of(Side::Base, b)
+                .is_some_and(|bs| bs.devices.iter().any(|d| &d.1 == id))
+        };
+        let origins = self.theirs_origins;
+        let unhosted: Vec<&(String, Option<String>)> = self
+            .theirs_strips
+            .strips
+            .get(t)
+            .and_then(|s| s.strip)
+            .and_then(|id| origins.unhosted.get(&StripId(id)))
+            .filter(|_| !bt)
+            .map(|v| {
+                v.iter()
+                    .filter(|(_, id)| id.as_ref().is_none_or(|id| !had(id)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        ListChange {
+            outcome: if unhosted.is_empty() {
+                outcome(bt, bo, || to)
+            } else {
+                // Theirs' list names them: ours stays, listed.
+                Some(Outcome::Ours)
+            },
+            unhosted,
+        }
+    }
+
     /// Whether row `k` of `m.strips` is a strip ours deleted that base and
     /// theirs have.
     fn deleted_here(&self, k: usize) -> bool {
@@ -2109,6 +2479,34 @@ impl<'a> Decider<'a> {
             && devices
     }
 
+    /// Whether strip row `k` is a bus theirs deleted and ours did not
+    /// change: it goes, with every send to it and their curves.
+    fn goes(&self, k: usize) -> bool {
+        self.m.strips.get(k).is_some_and(|r| {
+            let (Some(b), None, Some(o)) = (r.base, r.theirs, r.ours) else {
+                return false;
+            };
+            !self.is_track_strip(r)
+                && !self.is_master(r)
+                && self.strip_eq((Side::Base, b), (Side::Ours, o))
+        })
+    }
+
+    /// Whether ours has automation of strip row `row`'s sends to row `k`
+    /// drawn or changed since the export, on any track.
+    fn send_curves_changed(&self, row: usize, k: usize) -> bool {
+        let of = |s: Side, i: Option<usize>| -> BTreeMap<String, &'a [(i64, f64)]> {
+            let mut c = i.map(|i| self.curves(s, i)).unwrap_or_default();
+            c.retain(|key, _| target::send_of(key) == Some((row, k)));
+            c
+        };
+        self.m.tracks.iter().any(|r| {
+            let (b, o) = (of(Side::Base, r.base), of(Side::Ours, r.ours));
+            o.iter()
+                .any(|(key, q)| b.get(key).is_none_or(|p| !curve_eq(p, q)))
+        })
+    }
+
     fn is_track_strip(&self, r: &Matched) -> bool {
         [r.base, r.theirs, r.ours]
             .into_iter()
@@ -2148,7 +2546,7 @@ impl<'a> Decider<'a> {
         }
         let name = self.strip_label(row).replacen("Strip", "Bus", 1);
         let out = match (r.base, r.theirs, r.ours) {
-            (Some(b), None, Some(o)) => Some(if self.strip_eq((Side::Base, b), (Side::Ours, o)) {
+            (Some(_), None, Some(_)) => Some(if self.goes(row) {
                 Outcome::Removed
             } else {
                 Outcome::DeletedThere
@@ -2310,6 +2708,18 @@ impl<'a> Decider<'a> {
             {
                 self.push(Unit::Send(k), row, Outcome::DeletedHere, what);
             } else {
+                // Theirs removed a send whose automation ours changed: a
+                // change on both sides, so the send stays with its curves
+                // (unless its bus goes).
+                let out = if out == Outcome::Theirs
+                    && theirs.is_none()
+                    && !self.goes(k)
+                    && self.send_curves_changed(row, k)
+                {
+                    Outcome::Conflict
+                } else {
+                    out
+                };
                 let (o, t) = (Some(send_text(ours)), Some(send_text(theirs)));
                 self.push_with(Unit::Send(k), row, out, what, o, t);
             }
@@ -2317,7 +2727,7 @@ impl<'a> Decider<'a> {
 
         // The instrument first: the merge never changes it, so theirs' swap
         // is listed and not applied.
-        let [[ib, db], [it, dt], [io, dov]] = [
+        let [[ib, _], [it, dt], [io, dov]] = [
             self.split_devices(Side::Base, b),
             self.split_devices(Side::Theirs, t),
             self.split_devices(Side::Ours, o),
@@ -2332,63 +2742,30 @@ impl<'a> Decider<'a> {
                 self.push_with(Unit::Instrument, row, out, what("instrument"), o, t);
             }
         }
-        let devices = [db, dt, dov];
-        let unhosted = self
-            .theirs_strips
-            .strips
-            .get(t)
-            .and_then(|s| s.strip)
-            .and_then(|id| self.theirs_origins.unhosted.get(&StripId(id)));
-        let [db, dt, dov] = &devices;
-        // Ruling 10: effects the file names that VizDAW cannot host, other
-        // than ones base already had.
-        let new_unhosted: Vec<&(String, Option<String>)> = unhosted
-            .map(|v| {
-                v.iter()
-                    .filter(|(_, id)| {
-                        id.as_ref()
-                            .is_none_or(|id| !bs.devices.iter().any(|d| &d.1 == id))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        match new_unhosted {
-            // Theirs' list changed and names them: ours stays, listed.
-            names if !names.is_empty() && db != dt => {
-                let (ours, theirs) = (Some(devices_text(dov)), Some(devices_text(dt)));
-                self.push_with(
-                    Unit::Devices,
-                    row,
-                    Outcome::Ours,
-                    what("plug-ins"),
-                    ours,
-                    theirs,
-                );
-                for (name, id) in names {
-                    let vst = id.is_none().then(|| name.clone());
-                    self.vst.push((format!("{label}: {name}"), vst));
-                }
-            }
-            _ => self.three(
-                Unit::Devices,
-                row,
-                what("plug-ins"),
-                devices.clone(),
-                |x, y| x == y,
-                |x| devices_text(x),
-            ),
+        let Some(paired) = self.paired.get(&t).cloned() else {
+            return;
+        };
+        let change = self.list_change(b, t, &paired);
+        if let Some(out) = change.outcome {
+            let (ours, theirs) = (Some(devices_text(&dov)), Some(devices_text(&dt)));
+            self.push_with(Unit::Devices, row, out, what("plug-ins"), ours, theirs);
         }
-        for (i, base_dev) in bs.devices.iter().enumerate() {
-            let same_device = |s: &PStrip| {
-                s.devices
-                    .get(i)
-                    .is_some_and(|d| d.0 == base_dev.0 && d.1 == base_dev.1)
+        for (name, id) in change.unhosted {
+            let vst = id.is_none().then(|| name.clone());
+            self.vst.push((format!("{label}: {name}"), vst));
+        }
+        for (base_dev, place) in bs.devices.iter().zip(paired.places) {
+            let Some((i, at)) = place else {
+                continue;
             };
-            if !(same_device(ts) && same_device(os)) {
+            let same_device = |d: Option<&target::Device>| {
+                d.is_some_and(|d| d.0 == base_dev.0 && d.1 == base_dev.1)
+            };
+            let (td, od) = (ts.devices.get(i), os.devices.get(at));
+            if !(same_device(td) && same_device(od)) {
                 continue;
             }
-            let dev = |s: &PStrip| s.devices.get(i).cloned();
-            let v = all.map(dev);
+            let v = [Some(base_dev), td, od].map(Option::<&target::Device>::cloned);
             let plugin = base_dev.1.clone();
             self.three(
                 Unit::Bypass(i),
@@ -2564,7 +2941,7 @@ impl<'a> Decider<'a> {
                 Outcome::Removed => bump(&mut p.removed),
                 Outcome::Conflict => {
                     bump(&mut p.conflicts);
-                    if take {
+                    if take && !self.not_applied.contains(&at) {
                         p.conflict_lines.push(d.what.clone());
                     } else if self.not_applied.contains(&at) {
                         let line = if self.plain.contains(&at) {
@@ -2624,8 +3001,9 @@ impl<'a> Decider<'a> {
             }
         }
         let mut in_conflict: BTreeMap<u64, BTreeSet<usize>> = BTreeMap::new();
-        for d in &self.out {
+        for (at, d) in self.out.iter().enumerate() {
             if d.outcome == Outcome::Conflict
+                && !self.not_applied.contains(&at)
                 && matches!(d.unit, Unit::Notes | Unit::Regions)
                 && let Some(l) = lane_of(d.row)
             {

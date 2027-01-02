@@ -12,6 +12,8 @@ use core_model::ids::{AnyId, LaneId, SeqId};
 use core_model::time::Tick;
 use std::sync::Arc;
 use std::time::Instant;
+use vizdaw_ffi::drum::DrumEdit;
+use vizdaw_ffi::edit::EditCommand;
 use vizdaw_ffi::events::spec;
 use vizdaw_ffi::{EventKindRow, Session, StripKindRow, VizError};
 
@@ -298,6 +300,24 @@ fn lane_events_of_100_000_events_is_fast() {
     assert!(
         took.as_millis() < bound_ms,
         "lane_events took {took:?} (bound {bound_ms} ms)"
+    );
+    // The same lane as the Drum Grid reads it: 60 rows, each of which looks
+    // at every note.
+    let mark = DrumEdit::MarkLane {
+        seq: seq.0,
+        lane: lane.lane,
+        drum: true,
+    };
+    s.edit(EditCommand::Drum { edit: mark }, None).unwrap();
+    let start = Instant::now();
+    let drums = s.drum_lanes(seq.0).unwrap();
+    let took = start.elapsed();
+    let hits: usize = drums[0].rows.iter().map(|r| r.hits.len()).sum();
+    assert_eq!(hits, 100_000);
+    let bound_ms = if cfg!(debug_assertions) { 2_000 } else { 100 };
+    assert!(
+        took.as_millis() < bound_ms,
+        "drum_lanes took {took:?} (bound {bound_ms} ms)"
     );
 }
 

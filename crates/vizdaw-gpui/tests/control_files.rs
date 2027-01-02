@@ -307,6 +307,41 @@ fn a_cancelled_job_answers_once(cx: &mut TestAppContext) {
     assert_eq!(e.message, "the job was cancelled");
 }
 
+/// Bounce in Place answers when its tracks are there, with what was done;
+/// what is missing is an error that starts nothing.
+#[gpui::test]
+fn bounce_in_place_answers_when_it_has_landed(cx: &mut TestAppContext) {
+    use vizdaw_ffi::{InPlaceCheckRow, InPlaceReportRow};
+    let s = setup(cx);
+    s.fake.set_in_place_check(InPlaceCheckRow {
+        question: Some("Reverb X is missing. Bounce Groove without it?".into()),
+        ..Default::default()
+    });
+    let run = |params| json!({ "id": "track.bounce_in_place", "params": params });
+    let token = s.calls.push("command.run", run(json!({ "lane": 30 })));
+    pump(&s, cx);
+    let e = s.calls.replies_to(token)[0].clone().unwrap_err();
+    assert_eq!(e.code, ErrorCode::DialogRequired);
+    assert!(e.message.contains("Reverb X is missing."), "{}", e.message);
+    assert!(s.fake.jobs_started().is_empty());
+    let said = "Bounced Groove to “Groove (bounced)”.";
+    s.fake.script_job(JobScript::done().steps(&[0.2, 0.6, 0.8]));
+    s.fake.set_in_place_report(InPlaceReportRow {
+        new_lanes: vec![32],
+        sentences: vec![said.into()],
+    });
+    let yes = json!({ "lane": 30, "without_missing": true });
+    let token = s.calls.push("command.run", run(yes));
+    pump(&s, cx);
+    assert!(s.calls.replies_to(token).is_empty(), "its file is made");
+    for _ in 0..6 {
+        pump(&s, cx);
+    }
+    let replies = s.calls.replies_to(token);
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].clone().unwrap()["status"], said);
+}
+
 #[gpui::test]
 fn a_job_still_running_after_ten_minutes_answers_the_expiry(cx: &mut TestAppContext) {
     let s = setup(cx);
@@ -1512,6 +1547,51 @@ fn plugins_commands_answer_without_a_document(cx: &mut TestAppContext) {
                 .contains(&"install_multiq(None,true)".to_string())
         );
     }
+}
+
+/// What was shown in the file manager.
+#[derive(Default)]
+struct Shown(std::sync::Mutex<Vec<String>>);
+
+impl vizdaw_app::plugin_manager::Revealer for Shown {
+    fn reveal(&self, path: &str) {
+        self.0.lock().unwrap().push(path.to_owned());
+    }
+}
+
+#[gpui::test]
+fn the_presets_folder_is_shown(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    load_prefs(cx);
+    let shown = Arc::new(Shown::default());
+    let revealer = shown.clone();
+    cx.update(|cx| {
+        AppState::global(cx).update(cx, |st, _| st.plugin_revealer = revealer);
+    });
+    const ID: &str = "plugins.show_presets_folder";
+    ok(run(&s, cx, ID, json!({})));
+    ok(run(&s, cx, ID, json!({"slot": 7})));
+    assert_eq!(*shown.0.lock().unwrap(), ["/presets", "/presets/slot 7"]);
+    // A key: a refusal is the status line.
+    let doc = cx.update(|cx| AppState::global(cx).read(cx).store.front().unwrap());
+    cx.update(|cx| control::show_presets_folder(None, doc, cx));
+    cx.run_until_parked();
+    assert_eq!(shown.0.lock().unwrap().len(), 3);
+    let no = || VizError::Model {
+        message: "The disk is full.".into(),
+    };
+    s.core.fail_next("presets_folder", no());
+    let e = run(&s, cx, ID, json!({})).unwrap_err();
+    assert_eq!(e.message, "The disk is full.");
+    s.core.fail_next("presets_folder", no());
+    cx.update(|cx| control::show_presets_folder(None, doc, cx));
+    cx.run_until_parked();
+    let status = cx.update(|cx| {
+        let d = AppState::global(cx).read(cx).store.document(doc).unwrap();
+        d.status().map(String::from)
+    });
+    assert_eq!(status.as_deref(), Some("The disk is full."));
+    assert_eq!(shown.0.lock().unwrap().len(), 3);
 }
 
 #[cfg(not(feature = "multiq-install"))]

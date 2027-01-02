@@ -335,7 +335,8 @@ fn buttons_become_events_for_the_app() {
         vec![
             E::Command {
                 id: "transport.play".into(),
-                programmatic: true
+                programmatic: true,
+                host_time_ns: None
             },
             E::Select { strip: synth },
             E::Jog { detents: 2 },

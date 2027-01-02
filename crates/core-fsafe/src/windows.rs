@@ -786,8 +786,8 @@ pub(crate) fn random_bytes(buf: &mut [u8]) -> io::Result<()> {
 
 pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
-    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
-    let (from, to) = (wide(from), wide(to));
+    // Verbatim, as `rename_replace` does: a long path works too.
+    let (from, to) = (verbatim(from)?, verbatim(to)?);
     // SAFETY: both are NUL-terminated UTF-16 strings that live for the
     // whole call.
     if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } != 0 {

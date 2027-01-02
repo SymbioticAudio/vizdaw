@@ -221,7 +221,7 @@ impl TransportModel {
     /// The readouts of `doc`'s transport, of the sequence it plays;
     /// stopped, all four are of the shown one at the playhead (Play starts
     /// there, and a double-click on Tempo or Sig edits it), by the core's
-    /// own maps.
+    /// own maps. While taps are counted, Tempo is their speed.
     pub fn readout_of(&self, doc: &DocumentModel) -> TransportReadout {
         let (playing, shown) = (self.state.seq, doc.selected_seq());
         let rolling = self.state.playing || self.state.counting_in;
@@ -242,6 +242,9 @@ impl TransportModel {
                 let bpm = map.bpm_at(Tick(tick));
                 r.texts.tempo = TransportReadouts::tempo_text(bpm * 15_360. / 60.);
             }
+        }
+        if let Some(taps) = doc.tap_readout() {
+            r.texts.tempo = taps;
         }
         r
     }

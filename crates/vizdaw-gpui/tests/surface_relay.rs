@@ -123,6 +123,7 @@ fn events_apply_to_the_session_that_took_them(cx: &mut TestAppContext) {
         SurfaceEventRow::Command {
             id: "transport.play".into(),
             programmatic: false,
+            host_time_ns: None,
         },
     ]);
     s.poll();
@@ -159,6 +160,7 @@ fn a_surface_play_runs_while_the_name_field_has_the_keyboard(cx: &mut TestAppCon
     f.push_surface_events(vec![SurfaceEventRow::Command {
         id: "transport.play".into(),
         programmatic: false,
+        host_time_ns: None,
     }]);
     s.poll();
     assert!(played(&f), "{:?}", f.calls());
@@ -176,6 +178,7 @@ fn a_programmatic_save_answers_no_dialog(cx: &mut TestAppContext) {
     f.push_surface_events(vec![SurfaceEventRow::Command {
         id: "file.save".into(),
         programmatic: true,
+        host_time_ns: None,
     }]);
     s.poll();
     assert!(!s.cx.did_prompt_for_new_path(), "no Save panel");
@@ -187,6 +190,7 @@ fn a_programmatic_save_answers_no_dialog(cx: &mut TestAppContext) {
     f.push_surface_events(vec![SurfaceEventRow::Command {
         id: "file.save".into(),
         programmatic: false,
+        host_time_ns: None,
     }]);
     s.poll();
     assert!(s.cx.did_prompt_for_new_path(), "the device's Save asks");
@@ -210,6 +214,7 @@ fn a_refused_surface_record_says_why_in_the_status_line(cx: &mut TestAppContext)
         f.push_surface_events(vec![SurfaceEventRow::Command {
             id: "transport.record".into(),
             programmatic,
+            host_time_ns: None,
         }]);
         s.poll();
         assert_eq!(s.status(doc), Some(why));
@@ -248,6 +253,7 @@ fn a_surface_play_runs_within_one_tick_while_stopped(cx: &mut TestAppContext) {
     f.push_surface_events(vec![SurfaceEventRow::Command {
         id: "transport.play".into(),
         programmatic: false,
+        host_time_ns: None,
     }]);
     s.tick();
     assert!(played(&f), "within one tick: {:?}", f.calls());
@@ -287,6 +293,7 @@ fn without_a_surface_the_tick_takes_nothing(cx: &mut TestAppContext) {
     f.push_surface_events(vec![SurfaceEventRow::Command {
         id: "transport.play".into(),
         programmatic: false,
+        host_time_ns: None,
     }]);
     s.tick();
     assert!(!played(&f), "no surface: no fast tick");
@@ -298,6 +305,7 @@ fn staged_play(f: &FakeSession) {
     f.push_surface_events_on_idle(vec![SurfaceEventRow::Command {
         id: "transport.play".into(),
         programmatic: false,
+        host_time_ns: None,
     }]);
 }
 

@@ -33,6 +33,7 @@ use core_control::{ControlError, ErrorCode};
 use gpui::{App, AsyncApp, Global};
 use serde_json::{Value, json};
 use vizdaw_app::alerts::AlertItem;
+use vizdaw_app::bounce_in_place;
 use vizdaw_app::co_producer::approval::{
     self as approval, ApprovalWait, Approve, NOT_ALLOWED, active_wait, answer_hook, approve,
     check_approvals, refuse_all,
@@ -125,6 +126,14 @@ impl CallSource for CoProducerCalls {
 
     fn epoch(&self) -> u64 {
         self.1
+    }
+
+    fn set_loopers(&self, loopers: Vec<Value>) {
+        self.0.set_loopers(loopers);
+    }
+
+    fn set_has_pattern(&self, has: bool) {
+        self.0.set_has_pattern(has);
     }
 }
 
@@ -374,6 +383,10 @@ impl Global for Ticks {}
 /// channel on. Call it from a top-level update.
 pub fn pump(calls: &impl CallSource, cx: &mut App) -> Tick {
     let mut tick = Tick::default();
+    let store = &AppState::global(cx).read(cx).store;
+    let front = store.front().and_then(|d| store.document(d));
+    calls.set_loopers(front.map(|d| d.loopers_json()).unwrap_or_default());
+    calls.set_has_pattern(front.is_some_and(|d| d.has_pattern()));
     while tick.handled < MAX_CALLS_PER_TICK && switch_on(cx) {
         let Some(call) = calls.next_call() else { break };
         tick.handled += 1;
@@ -811,14 +824,14 @@ fn run(command: &Command, peer: Option<PeerRow>, cx: &mut App) -> Answer {
         }
         Command::CoProducerPreview { plan, window } => now(doc(window, cx).and_then(|e| {
             let s = session_of(e.doc, cx).ok_or_else(no_document)?;
-            let plan = plan.iter().cloned().map(planned_row).collect();
+            let model = AppState::global(cx).read(cx).store.document(e.doc);
+            if let Some(e) = model.and_then(|d| bounce_in_place::preview_refusal(d, plan)) {
+                return Err(e);
+            }
             // Gap slice Task 17: the layout branches say positions in the
             // meter the window's transport counts in.
-            let shown = AppState::global(cx)
-                .read(cx)
-                .store
-                .document(e.doc)
-                .and_then(|d| d.selected_seq());
+            let shown = model.and_then(|d| d.selected_seq());
+            let plan = plan.iter().cloned().map(planned_row).collect();
             let preview = s
                 .co_producer_preview_shown(plan, shown)
                 .map_err(|e| failure(&e))?;
@@ -1002,6 +1015,10 @@ fn command_in(id: &str, args: &[(String, ArgValue)], entry: &WindowEntry, cx: &m
     // track); the composer's own import keeps its job.
     let handled = if vizdaw_app::interchange_commands::imports_onto_track(id, args) {
         Handled::Reply(super::run_translated(id, args, entry, cx))
+    } else if vizdaw_app::presets::IDS.contains(&id) {
+        // Co-Producer acts only in this stretch, so the files are read or
+        // written in it too.
+        Handled::Reply(super::run_command(id, args, entry, cx))
     } else {
         super::handle(&command, cx)
     };
@@ -1204,6 +1221,12 @@ fn apply_plan(
     }))
 }
 
+/// The version of `doc`'s snapshot.
+fn version_of(doc: DocId, cx: &App) -> Option<u64> {
+    let store = &AppState::global(cx).read(cx).store;
+    store.document(doc).map(|d| d.snapshot().version)
+}
+
 fn take_and_run(
     token: &str,
     plan: &[PlannedRow],
@@ -1222,6 +1245,7 @@ fn take_and_run(
             results.push(format!("{}: {NOT_RUN}", p.id));
             continue;
         }
+        let version = version_of(doc, cx);
         let outcome = match (&entry, args_of(p)) {
             (_, Err(e)) => Err(failure(&e).message),
             (None, _) => Err(NO_DOCUMENT.to_owned()),
@@ -1231,7 +1255,21 @@ fn take_and_run(
             },
         };
         match outcome {
-            Ok(()) => results.push(format!("{}: done", p.id)),
+            Ok(()) => {
+                let app = AppState::global(cx).read(cx);
+                let looper = app.store.document(doc).zip(args_of(p).ok());
+                let asked = looper.and_then(|(d, args)| d.looper_asked(&p.id, &args));
+                let asked = asked.or(vizdaw_app::bounce_in_place::asked_text(&p.id));
+                let mut line = format!("{}: {}", p.id, asked.unwrap_or("done"));
+                // What the edit left as it was, or had to change besides.
+                let now = app.store.document(doc).map(|d| d.snapshot());
+                if let Some(s) = now.filter(|s| Some(s.version) != version)
+                    && !s.edit_notes.is_empty()
+                {
+                    line = format!("{line}. {}", vizdaw_app::document::sentences(&s.edit_notes));
+                }
+                results.push(line);
+            }
             Err(m) => {
                 failed = true;
                 results.push(format!("{}: {m}", p.id));

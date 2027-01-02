@@ -60,6 +60,8 @@ impl From<DetailSlot> for ChartSlot {
 /// (`M/StripChartModel.swift:62-78`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct StripStroke {
+    /// The track shown at the press.
+    pub track: Option<(u64, u64)>,
     pub row: usize,
     pub lane: StripLane,
     pub start: StripPoint,
@@ -261,7 +263,7 @@ impl DocumentModel {
         {
             return Some(c);
         }
-        rows.first().map(|r| (seq, r.id))
+        rows.iter().find(|r| !r.hidden).map(|r| (seq, r.id))
     }
 
     /// For a sequence target: shows `lane`.
@@ -399,6 +401,16 @@ impl DocumentModel {
     pub fn strip_events(&self, slot: ChartSlot) -> Arc<[EventRow]> {
         self.strip_lane(slot)
             .map_or_else(|| Arc::from([]), |(s, l)| self.lane_events(s, l))
+    }
+
+    /// Whether the shown track has a pattern in the target's range: the
+    /// chart says it does not show it.
+    pub fn strip_leaves_patterns(&self, slot: ChartSlot) -> bool {
+        let (Some(t), Some((seq, lane))) = (self.strip_target(slot), self.strip_lane(slot)) else {
+            return false;
+        };
+        let range = self.target_ticks(&t).map(|r| r.start..r.end);
+        self.has_pattern_on(seq, [lane], range)
     }
 
     /// `row`'s values on the shown track (the tempo from the sequence).
@@ -661,6 +673,20 @@ impl DocumentModel {
         })
     }
 
+    /// Whether the chart's track is locked, so that a bend held there must
+    /// end.
+    pub fn strip_bend_locked(&self, slot: ChartSlot) -> bool {
+        let track = self.strip_lane(slot);
+        track.is_some_and(|(seq, lane)| self.lane_locked(seq, lane))
+    }
+
+    /// Whether the bend that now starts to move, or is held, is refused:
+    /// the chart's track is locked, and the status line says so.
+    pub fn strip_bend_refused(&mut self, slot: ChartSlot) -> bool {
+        let track = self.strip_lane(slot);
+        track.is_some_and(|t| self.refuse_locked(&[t]))
+    }
+
     /// The bend ends: one undo step. Whether it changed the document
     /// (false: the shape is as it was, or the row or the point went).
     pub fn strip_bend_ended(&mut self, slot: ChartSlot, b: StripBend) -> bool {
@@ -732,10 +758,12 @@ impl DocumentModel {
         };
         let set = *self.strip_settings();
         let seed = self.strip_chart(slot).seed.unwrap_or_else(fresh_seed);
+        let track = self.strip_lane(slot);
         let Some(chart) = self.strip_chart_mut(slot) else {
             return;
         };
         chart.stroke = Some(StripStroke {
+            track,
             row,
             lane,
             start: p,
@@ -937,7 +965,9 @@ impl DocumentModel {
     /// Opens the stroke's gesture on its tracks (Plan 4d Ruling 22,
     /// `M/StripChartModel.swift:362-393`): Modify keeps the selection's
     /// tracks when there are any, else the shown track. Only a stroke
-    /// that opened moves the selection to its track.
+    /// that opened moves the selection to its track. Hidden tracks the
+    /// chart does not show, and their events, are left out of it; a track
+    /// that hid since the press takes no stroke, nor does another.
     fn open_stroke(&mut self, slot: ChartSlot, s: &mut StripStroke) -> bool {
         let Some(lane) = self.strip_lane(slot) else {
             return false;
@@ -946,13 +976,26 @@ impl DocumentModel {
             self.say(ERASE_NOTES.into());
             return false;
         }
-        let sel = self.selection().clone();
+        if let Some((seq, lane)) = s.track
+            && self.refuse_hidden(seq, lane)
+        {
+            return false;
+        }
+        let sel = (*self.acted_selection()).clone();
         let keep = s.mode == StripMode::Modify && !sel.lanes.is_empty();
         let lanes: Vec<(u64, u64)> = if keep {
             sel.lanes.iter().map(|r| (r.seq, r.lane)).collect()
         } else {
             vec![lane]
         };
+        // The tempo is the sequence's, not the track's. Of several tracks
+        // the core decides, unless all are locked.
+        if s.lane != StripLane::Tempo
+            && lanes.iter().all(|&(s, l)| self.lane_locked(s, l))
+            && self.refuse_locked(&lanes)
+        {
+            return false;
+        }
         let mut set = *self.strip_settings();
         set.mode = s.mode;
         let label = if s.mode == StripMode::Erase {
@@ -976,12 +1019,12 @@ impl DocumentModel {
             seq: lane.0,
             lane: lane.1,
         };
-        if !keep && sel.lanes != [r] {
-            self.set_selection(SelectionRow {
-                time_range: sel.time_range,
-                lanes: vec![r],
-                events: sel.events,
-            });
+        let stroked = SelectionRow {
+            lanes: if keep { sel.lanes } else { vec![r] },
+            ..sel
+        };
+        if stroked != *self.selection() {
+            self.set_selection(stroked);
         }
         s.open = true;
         s.serial = self.gesture_serial();

@@ -124,6 +124,20 @@ pub(crate) struct RegionNameDraft {
     pub(crate) name: String,
 }
 
+/// What a region's new name says when its track hid while it was typed:
+/// the region goes by its old name. An empty name is none.
+fn renamed_text(old: &str, new: &str, track: &str) -> String {
+    let region = match old {
+        "" => "A region without a name".to_owned(),
+        _ => format!("Region \u{201C}{old}\u{201D}"),
+    };
+    let done = match new {
+        "" => "has no name of its own now".to_owned(),
+        _ => format!("is now named \u{201C}{new}\u{201D}"),
+    };
+    format!("{region} on the hidden track {track} {done}.")
+}
+
 impl DocumentModel {
     /// The inspector's rows now: the followed lane and the edited region.
     pub fn inspector_rows(&self, dests: &[DestRow], strips: &[StripRow]) -> Vec<InspectorRow> {
@@ -261,27 +275,35 @@ impl DocumentModel {
 
     /// Return in the field: one rename of the region the draft was typed
     /// for, when the trimmed text differs from its name then (blank clears
-    /// it). A draft whose region was deleted meanwhile goes quietly.
+    /// it). A draft whose region was deleted meanwhile goes quietly; when
+    /// its track hid meanwhile, the status line says what was renamed.
     pub fn commit_region_name(&mut self) {
         let Some(d) = self.region_name_draft.take() else {
             return;
         };
         let name = d.text.trim();
-        if name != d.name && self.region_exists(d.event) {
-            self.rename_region(d.event, name);
+        if name == d.name {
+            return;
+        }
+        let Some((track, row)) = self.region_on(d.event) else {
+            return;
+        };
+        let (lane, track) = (track.id, track.name.clone());
+        let seen = |m: &Self| m.selected_seq().is_some_and(|s| m.lane_in_sight(s, lane));
+        if self.rename_region(d.event, name) && !seen(self) {
+            let old = row.region_name.unwrap_or_default();
+            self.say(renamed_text(&old, name, &track));
         }
     }
 
-    /// Whether event `event` is still in one of the shown sequence's tracks.
-    fn region_exists(&self, event: u64) -> bool {
-        let Some(seq) = self.selected_seq() else {
-            return false;
-        };
-        self.lanes().iter().any(|l| {
-            self.lane_events_read(seq, l.id)
-                .rows
-                .iter()
-                .any(|e| e.id == event)
+    /// The shown sequence's track that event `event` is still on, and its
+    /// row.
+    fn region_on(&self, event: u64) -> Option<(&LaneRow, EventRow)> {
+        let seq = self.selected_seq()?;
+        self.lanes().iter().find_map(|l| {
+            let rows = self.lane_events_read(seq, l.id).rows;
+            let row = rows.iter().find(|e| e.id == event)?;
+            Some((l, row.clone()))
         })
     }
 

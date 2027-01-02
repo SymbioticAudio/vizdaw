@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 
-use core_control::bindings::{self, COMMAND, CONTROL, Chord, Keymap, OPTION, SHIFT};
+use core_control::bindings::{self, COMMAND, CONTROL, Chord, KeyPlace, Keymap, OPTION, SHIFT};
 use core_control::registry;
 use gpui::{Action, App, Global, KeyBinding, Menu, MenuItem, SharedString, actions};
 use vizdaw_app::DocumentModel;
@@ -17,6 +17,7 @@ use vizdaw_app::commands::{
     MIXER_COMMANDS, MODIFY_COMMANDS, REGION_COMMANDS, ROUTING_COMMANDS, TAKE_COMMANDS,
     TRANSPORT_COMMANDS, VIEW_COMMANDS,
 };
+use vizdaw_app::plugin_prefs::SHOW_PRESETS_FOLDER;
 use vizdaw_app::references::SEQUENCE_COMMANDS;
 use vizdaw_app::region_commands::SET_FADE_SHAPE;
 
@@ -76,8 +77,9 @@ impl RunCommand {
     }
 }
 
-/// A step entry key (`step.*`, T among them): runs as [`RunCommand`],
-/// but a held key runs it again only for rest, tie and Delete Last Step
+/// A key of step entry (`step.*`, T among them) or of the Step Editor:
+/// runs as [`RunCommand`], but a held key runs it again only for rest, tie
+/// and Delete Last Step, and for what moves in the Step Editor
 /// (the document window tells a repeat by the key not having come up).
 ///
 /// The Step menu's items dispatch it too, with `from_menu` set: a menu
@@ -236,10 +238,12 @@ pub const ROUTED_EDITOR_COMMANDS: &[&str] = &[
     "editors.list",
     "editors.strip_chart",
     "editors.drum_grid",
+    "editors.step_editor",
     "editors.piano_roll_window",
     "editors.list_window",
     "editors.strip_chart_window",
     "editors.drum_grid_window",
+    "editors.step_editor_window",
     "editors.close_detail",
     "editors.insert_event",
     "editors.nudge_earlier",
@@ -269,6 +273,8 @@ pub fn routed(id: &str) -> bool {
         || MEDIA_POOL_COMMANDS.contains(&id)
         || vizdaw_app::view::SHOW_COMMANDS.contains(&id)
         || is_region(id)
+        || vizdaw_app::looper::is_command(id)
+        || vizdaw_app::step_editor::is_command(id)
 }
 
 /// A Region menu command, or the channel's key-only Set Fade Shape.
@@ -289,6 +295,15 @@ pub const ARRANGE_CONTEXT: &str = "ArrangeKeys";
 /// Where the keys that step the selected track act: the editors, the
 /// sliders and the text fields keep their arrows.
 pub const ARRANGE_KEYS: &str = "DocumentWindow && ArrangeKeys && !TextInput";
+/// The identifier while the Step Editor has the keyboard.
+pub const STEP_EDITOR_CONTEXT: &str = "StepEditorKeys";
+/// Where the Step Editor's own keys act. Bound after the global keys and
+/// before step entry's, they win over the first and give way to the second.
+pub const STEP_EDITOR_KEYS: &str = "DocumentWindow && StepEditorKeys && !TextInput";
+/// Where its keys on the number row act: unless the row is reserved for the
+/// locators.
+pub const STEP_EDITOR_NUMBER_KEYS: &str =
+    "DocumentWindow && StepEditorKeys && !ReserveNumberRow && !TextInput";
 /// Where step entry's keys act: in a document window with step entry on,
 /// never while a text field has focus. Bound after the global keys, they
 /// win the same keystroke (GPUI takes the later of two equally deep
@@ -316,9 +331,10 @@ pub fn us_layout(id: &str) -> bool {
     )
 }
 
-/// The key context of the document window's root: step entry on, the
-/// number row reserved, a US layout, the Arrange window with the keys.
-pub fn window_context(step_entry: bool, reserve_numbers: bool, us: bool, arrange: bool) -> String {
+/// The key context of the document window's root: step entry on, the Step
+/// Editor with the keys, the number row reserved, a US layout, the Arrange
+/// window with the keys.
+pub fn window_context(place: KeyPlace, reserve_numbers: bool, us: bool, arrange: bool) -> String {
     let mut c = WINDOW_CONTEXT.to_owned();
     if us {
         c.push(' ');
@@ -328,7 +344,11 @@ pub fn window_context(step_entry: bool, reserve_numbers: bool, us: bool, arrange
         c.push(' ');
         c.push_str(ARRANGE_CONTEXT);
     }
-    if step_entry {
+    if place.step_editor {
+        c.push(' ');
+        c.push_str(STEP_EDITOR_CONTEXT);
+    }
+    if place.step_entry {
         c.push(' ');
         c.push_str(STEP_CONTEXT);
     }
@@ -623,7 +643,9 @@ fn bound_ids() -> Vec<&'static str> {
         .chain(MODIFY_COMMANDS)
         .chain(SEQUENCE_COMMANDS.iter())
         .chain(REGION_COMMANDS)
-        .chain(std::iter::once(&"automation.suspend"))
+        .chain(["automation.suspend", SHOW_PRESETS_FOLDER].iter())
+        .chain(core_control::looper::IDS)
+        .chain(core_control::pattern::IDS)
         .chain(transport)
         .copied()
         .collect()
@@ -763,6 +785,7 @@ fn command(id: &'static str, front: Option<&DocumentModel>, keymap: &Keymap) -> 
         ("edit.undo", Some(d)) => d.undo_title(),
         ("edit.redo", Some(d)) => d.redo_title(),
         ("modify.again", Some(d)) => vizdaw_app::select_modify::modify_again_title(d.last_modify()),
+        ("track.lock", Some(d)) => vizdaw_app::track_flags::lock_title(d).to_owned(),
         _ => registry::find(id).map_or(id, |c| c.title).to_owned(),
     };
     let checked = matches!(
@@ -793,6 +816,8 @@ fn command(id: &'static str, front: Option<&DocumentModel>, keymap: &Keymap) -> 
             | "modify.exact_mode"
             | "drum.show_velocity"
             | "drum.timeline"
+            | "pattern.show_repeats"
+            | "pattern.mute_row"
     )
     .then(|| front.is_some_and(|d| commands::is_on(id, d)));
     ItemSpec::Command {
@@ -812,6 +837,57 @@ fn close_detail(front: Option<&DocumentModel>, keymap: &Keymap, torn_front: bool
         *enabled |= torn_front && front.is_some();
     }
     item
+}
+
+/// The Track menu. Hiding and locking are in it once the app offers them.
+fn track_items(front: Option<&DocumentModel>, keymap: &Keymap) -> Vec<ItemSpec> {
+    let cmd = |id| command(id, front, keymap);
+    let mut items = vec![
+        cmd("track.new_audio"),
+        cmd("track.new_instrument"),
+        cmd("track.new_midi"),
+        ItemSpec::Separator,
+        cmd("track.duplicate"),
+        cmd("track.delete"),
+        cmd("track.rename"),
+        cmd("track.bounce_in_place"),
+        ItemSpec::Separator,
+    ];
+    if core_control::track_flags::OFFERED {
+        items.extend(core_control::track_flags::IDS.iter().map(|id| cmd(id)));
+        items.push(ItemSpec::Separator);
+    }
+    items.extend([
+        cmd("track.select_previous"),
+        cmd("track.select_next"),
+        ItemSpec::Separator,
+        automation_menu(front, keymap),
+        // `S/AppCommands.swift:273-274`.
+        ItemSpec::Separator,
+        cmd("track.make_mine"),
+    ]);
+    items
+}
+
+/// Track › Automation (owner, 2027-01-01: it was a menu of its own): the
+/// selected strips' mode, then the app-wide switch.
+fn automation_menu(front: Option<&DocumentModel>, keymap: &Keymap) -> ItemSpec {
+    let cmd = |id| command(id, front, keymap);
+    ItemSpec::Submenu {
+        title: "Automation".into(),
+        enabled: front.is_some(),
+        items: vec![
+            ItemSpec::Heading("Selected Strips".into()),
+            cmd("automation.mode.off"),
+            cmd("automation.mode.read"),
+            cmd("automation.mode.touch"),
+            cmd("automation.mode.latch"),
+            cmd("automation.mode.write"),
+            cmd("automation.mode.trim"),
+            ItemSpec::Separator,
+            cmd("automation.suspend"),
+        ],
+    }
 }
 
 /// The Audio menu (owner, 2026-12-21: it was Region): each of
@@ -839,11 +915,16 @@ fn midi_items(front: Option<&DocumentModel>, keymap: &Keymap) -> Vec<ItemSpec> {
         enabled: front.is_some(),
         items,
     };
-    vec![
+    // Until patterns are offered, a song without one shows nothing of them.
+    let steps = |id| has_steps(front).then(|| cmd(id));
+    let mut items = vec![
         cmd("editors.piano_roll"),
         cmd("editors.list"),
         cmd("editors.strip_chart"),
         cmd("editors.drum_grid"),
+    ];
+    items.extend(steps("editors.step_editor"));
+    items.extend([
         ItemSpec::Separator,
         sub(
             "Sequence",
@@ -860,27 +941,130 @@ fn midi_items(front: Option<&DocumentModel>, keymap: &Keymap) -> Vec<ItemSpec> {
                 cmd("drum.timeline"),
             ],
         ),
-        sub(
-            "Step Entry",
-            vec![
-                cmd("step.entry"),
-                ItemSpec::Separator,
-                cmd("step.whole"),
-                cmd("step.half"),
-                cmd("step.quarter"),
-                cmd("step.eighth"),
-                cmd("step.sixteenth"),
-                cmd("step.thirty_second"),
-                ItemSpec::Separator,
-                cmd("step.dot"),
-                cmd("step.triplet"),
-                cmd("step.tie"),
-                cmd("step.rest"),
-                cmd("step.delete_last"),
-            ],
-        ),
-    ]
+    ]);
+    if has_steps(front) {
+        let pattern = PATTERN_MENU.iter().map(|id| match id {
+            Some(id) => cmd(id),
+            None => ItemSpec::Separator,
+        });
+        items.push(sub("Pattern", pattern.collect()));
+    }
+    items.extend([sub(
+        "Step Entry",
+        vec![
+            cmd("step.entry"),
+            ItemSpec::Separator,
+            cmd("step.whole"),
+            cmd("step.half"),
+            cmd("step.quarter"),
+            cmd("step.eighth"),
+            cmd("step.sixteenth"),
+            cmd("step.thirty_second"),
+            ItemSpec::Separator,
+            cmd("step.dot"),
+            cmd("step.triplet"),
+            cmd("step.tie"),
+            cmd("step.rest"),
+            cmd("step.delete_last"),
+        ],
+    )]);
+    items
 }
+
+/// The Editors menu: the detail editors and the Audio Editor, then their
+/// windows, then the rest; the Step Editor beside a pattern.
+fn editors_items(
+    front: Option<&DocumentModel>,
+    keymap: &Keymap,
+    torn_front: bool,
+) -> Vec<ItemSpec> {
+    let cmd = |id| command(id, front, keymap);
+    let mut items = vec![
+        cmd("editors.piano_roll"),
+        cmd("editors.list"),
+        cmd("editors.strip_chart"),
+        cmd("editors.drum_grid"),
+        cmd("editors.step_editor"),
+        cmd("editors.audio_editor"),
+        ItemSpec::Separator,
+        cmd("editors.piano_roll_window"),
+        cmd("editors.list_window"),
+        cmd("editors.strip_chart_window"),
+        cmd("editors.drum_grid_window"),
+        cmd("editors.step_editor_window"),
+        ItemSpec::Separator,
+        close_detail(front, keymap, torn_front),
+        cmd("editors.insert_event"),
+        ItemSpec::Separator,
+        cmd("editors.nudge_earlier"),
+        cmd("editors.nudge_later"),
+        cmd("editors.nudge_up"),
+        cmd("editors.nudge_down"),
+        ItemSpec::Separator,
+        cmd("editors.snap"),
+        ItemSpec::Separator,
+        cmd("editors.tool_arrow"),
+        cmd("editors.tool_pencil"),
+        cmd("editors.tool_eraser"),
+        cmd("editors.tool_split"),
+    ];
+    if !has_steps(front) {
+        items.retain(|i| {
+            !matches!(i, ItemSpec::Command { id, .. }
+                if core_control::pattern::EDITOR_IDS.contains(id))
+        });
+    }
+    items
+}
+
+/// Whether the menus have the Step Editor and its commands: beside a
+/// pattern, or in every song once the app offers them.
+fn has_steps(front: Option<&DocumentModel>) -> bool {
+    let in_song = front.is_some_and(DocumentModel::has_pattern);
+    !core_control::pattern::is_hidden("editors.step_editor", in_song)
+}
+
+/// MIDI > Pattern: the pattern, its rows, the selected row, its steps,
+/// then where the Step Editor looks.
+const PATTERN_MENU: &[Option<&str>] = &[
+    Some("pattern.create"),
+    Some("pattern.from_notes"),
+    Some("pattern.to_notes"),
+    None,
+    Some("pattern.add_row"),
+    Some("pattern.rename_row"),
+    Some("pattern.change_note"),
+    Some("pattern.hit_length"),
+    Some("pattern.mute_row"),
+    Some("pattern.row_up"),
+    Some("pattern.row_down"),
+    Some("pattern.remove_row"),
+    None,
+    Some("pattern.longer"),
+    Some("pattern.shorter"),
+    Some("pattern.next_size"),
+    Some("pattern.fewer_hits"),
+    Some("pattern.more_hits"),
+    Some("pattern.spread"),
+    Some("pattern.turn"),
+    None,
+    Some("pattern.toggle_step"),
+    Some("pattern.velocity_up"),
+    Some("pattern.velocity_down"),
+    Some("pattern.repeats_up"),
+    Some("pattern.repeats_down"),
+    Some("pattern.show_repeats"),
+    None,
+    Some("pattern.swing_up"),
+    Some("pattern.swing_down"),
+    None,
+    Some("pattern.next_step"),
+    Some("pattern.previous_step"),
+    Some("pattern.next_row"),
+    Some("pattern.previous_row"),
+    Some("pattern.next_bar"),
+    Some("pattern.previous_bar"),
+];
 
 fn menu(title: &str, items: Vec<ItemSpec>) -> MenuSpec {
     MenuSpec {
@@ -966,74 +1150,12 @@ pub fn menu_model_in(
             ),
             // The detail editors and the Audio Editor, then their windows
             // (`S/AppCommands.swift:191-213`), then the rest (`:455-467`).
-            menu(
-                "Editors",
-                vec![
-                    cmd("editors.piano_roll"),
-                    cmd("editors.list"),
-                    cmd("editors.strip_chart"),
-                    cmd("editors.drum_grid"),
-                    cmd("editors.audio_editor"),
-                    ItemSpec::Separator,
-                    cmd("editors.piano_roll_window"),
-                    cmd("editors.list_window"),
-                    cmd("editors.strip_chart_window"),
-                    cmd("editors.drum_grid_window"),
-                    ItemSpec::Separator,
-                    close_detail(front, keymap, torn_front),
-                    cmd("editors.insert_event"),
-                    ItemSpec::Separator,
-                    cmd("editors.nudge_earlier"),
-                    cmd("editors.nudge_later"),
-                    cmd("editors.nudge_up"),
-                    cmd("editors.nudge_down"),
-                    ItemSpec::Separator,
-                    cmd("editors.snap"),
-                    ItemSpec::Separator,
-                    cmd("editors.tool_arrow"),
-                    cmd("editors.tool_pencil"),
-                    cmd("editors.tool_eraser"),
-                    cmd("editors.tool_split"),
-                ],
-            ),
+            menu("Editors", editors_items(front, keymap, torn_front)),
             menu("Modify", modify_items(front, keymap)),
-            menu(
-                "Track",
-                vec![
-                    cmd("track.new_audio"),
-                    cmd("track.new_instrument"),
-                    cmd("track.new_midi"),
-                    ItemSpec::Separator,
-                    cmd("track.duplicate"),
-                    cmd("track.delete"),
-                    cmd("track.rename"),
-                    ItemSpec::Separator,
-                    cmd("track.select_previous"),
-                    cmd("track.select_next"),
-                    // `S/AppCommands.swift:273-274`.
-                    ItemSpec::Separator,
-                    cmd("track.make_mine"),
-                ],
-            ),
+            menu("Track", track_items(front, keymap)),
             menu("Audio", audio_items(front, keymap)),
             menu("MIDI", midi_items(front, keymap)),
             menu("Transport", transport_items(front, keymap)),
-            menu(
-                "Automation",
-                vec![
-                    ItemSpec::Heading("Selected Strips".into()),
-                    cmd("automation.mode.off"),
-                    cmd("automation.mode.read"),
-                    cmd("automation.mode.touch"),
-                    cmd("automation.mode.latch"),
-                    cmd("automation.mode.write"),
-                    cmd("automation.mode.trim"),
-                    ItemSpec::Separator,
-                    cmd("automation.suspend"),
-                    ItemSpec::Separator,
-                    thin_menu(front, keymap),
-                ],
-            ),
             // The Media Pool and Song Notes follow the Plugin Manager
             // (`S/AppCommands.swift:166-172`); macOS adds the window list.
             // The Plugin Manager needs no document (`:161-162`).
@@ -1097,8 +1219,7 @@ pub(crate) fn modify_items(front: Option<&DocumentModel>, keymap: &Keymap) -> Ve
     ]
 }
 
-/// Thin Automation's submenu, in the Automation and Modify menus: Low,
-/// Medium and High.
+/// Thin Automation's submenu, in the Modify menu: Low, Medium and High.
 fn thin_menu(front: Option<&DocumentModel>, keymap: &Keymap) -> ItemSpec {
     let items = vizdaw_app::thin::THIN
         .iter()
@@ -1344,7 +1465,7 @@ pub fn bindings(keymap: &Keymap) -> Vec<KeyBinding> {
     // (Keypad- and Keypad+) are not bound: GPUI does not tell the keypad
     // from the main keys, and the main - and + are not theirs.
     let ids = bound_ids();
-    for &id in &ids {
+    for &id in ids.iter().filter(|id| !is_step_editor_key(id)) {
         for chord in keymap.chords(id) {
             if bindings::key_name(chord.code).is_some_and(|n| n.starts_with("Keypad")) {
                 continue;
@@ -1376,6 +1497,14 @@ pub fn bindings(keymap: &Keymap) -> Vec<KeyBinding> {
             if modified {
                 keys.push(bind(interned(k.clone()), MODIFY_PANEL_CONTEXT));
             }
+            // A looper is played beside its own panel, and the preset
+            // commands act on the plug-in window in front.
+            if vizdaw_app::looper::is_command(id)
+                || vizdaw_app::presets::IDS.contains(&id)
+                || id == SHOW_PRESETS_FOLDER
+            {
+                keys.push(bind(interned(k.clone()), PLUGIN_WINDOW_CONTEXT));
+            }
             if let Some(alias) = delivered(&k, &chord) {
                 let us = format!("{context} && {US_LAYOUT_CONTEXT}");
                 keys.push(bind(interned(alias), &us));
@@ -1383,7 +1512,46 @@ pub fn bindings(keymap: &Keymap) -> Vec<KeyBinding> {
             keys.push(bind(interned(k), context));
         }
     }
+    keys.extend(step_editor_bindings(keymap));
     keys.extend(step_bindings(keymap));
+    keys
+}
+
+/// `id`'s keys are the Step Editor's own.
+pub(crate) fn is_step_editor_key(id: &str) -> bool {
+    registry::find(id).is_some_and(|c| c.context == registry::KeyContext::StepEditor)
+}
+
+/// The Step Editor's own keys, live only while it has the keyboard. As
+/// [`StepKey`]s: a held one repeats only what moves, and no menu item takes
+/// a bare arrow or Return as its key. Keypad twins are not bound, as for
+/// step entry.
+fn step_editor_bindings(keymap: &Keymap) -> Vec<KeyBinding> {
+    let mut keys = Vec::new();
+    let ids = core_control::pattern::IDS.iter();
+    for &id in ids.filter(|id| is_step_editor_key(id)) {
+        for chord in keymap.chords(id) {
+            if bindings::key_name(chord.code).is_some_and(|n| n.starts_with("Keypad"))
+                || owner(&chord, keymap, cfg!(target_os = "macos")).is_some()
+            {
+                continue;
+            }
+            let Some(k) = keystroke(&chord) else { continue };
+            let context = if chord.number_row() {
+                STEP_EDITOR_NUMBER_KEYS
+            } else {
+                STEP_EDITOR_KEYS
+            };
+            let bind = |k: String, context: &str| {
+                let action = StepKey::key(SharedString::new_static(id));
+                KeyBinding::new(interned(k), action, Some(context))
+            };
+            if let Some(alias) = delivered(&k, &chord) {
+                keys.push(bind(alias, &format!("{context} && {US_LAYOUT_CONTEXT}")));
+            }
+            keys.push(bind(k, context));
+        }
+    }
     keys
 }
 

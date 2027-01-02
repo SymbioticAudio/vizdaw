@@ -4,7 +4,7 @@
 //! its manual section.
 
 use core_control::bindings::{Chord, Keymap};
-use core_control::registry::COMMANDS;
+use core_control::registry::{COMMANDS, CommandSpec, InSong};
 use vizdaw_app::shortcuts::{NO_KEY, ShortcutGroup, ShortcutRow, groups};
 
 /// The default keys, as a keymap of the registry gives them.
@@ -26,8 +26,10 @@ fn row<'a>(groups: &'a [ShortcutGroup], id: &str) -> &'a ShortcutRow {
 
 #[test]
 fn every_command_is_listed_by_menu() {
-    let g = groups(COMMANDS, default_keys, "");
-    assert_eq!(rows(&g).len(), COMMANDS.len());
+    let g = groups(COMMANDS, default_keys, "", InSong::ALL);
+    // All but hiding and locking tracks, until the app offers them.
+    let shown = |c: &&CommandSpec| !core_control::track_flags::is_hidden(c.id);
+    assert_eq!(rows(&g).len(), COMMANDS.iter().filter(shown).count());
     // The menus in the order they first appear in the registry.
     let mut first: Vec<&str> = vec![];
     for c in COMMANDS {
@@ -49,7 +51,8 @@ fn every_command_is_listed_by_menu() {
     let ids: Vec<&str> = rows(&g).iter().map(|r| r.id).collect();
     let mut by_menu: Vec<&str> = vec![];
     for m in &first {
-        by_menu.extend(COMMANDS.iter().filter(|c| c.menu == *m).map(|c| c.id));
+        let menu = COMMANDS.iter().filter(shown).filter(|c| c.menu == *m);
+        by_menu.extend(menu.map(|c| c.id));
     }
     assert_eq!(ids, by_menu);
     assert_eq!(
@@ -67,20 +70,20 @@ fn an_unbound_command_shows_a_dash() {
             default_keys(id)
         }
     };
-    let g = groups(COMMANDS, keys, "");
+    let g = groups(COMMANDS, keys, "", InSong::ALL);
     assert_eq!(row(&g, "window.mixer").keys, None);
     assert_eq!(NO_KEY, "\u{2014}");
 }
 
 #[test]
 fn filter_matches_title_id_and_key() {
-    let g = groups(COMMANDS, default_keys, "\u{2325}\u{2318}M");
+    let g = groups(COMMANDS, default_keys, "\u{2325}\u{2318}M", InSong::ALL);
     let ids: Vec<&str> = rows(&g).iter().map(|r| r.id).collect();
     assert_eq!(ids, ["window.mixer"]);
     assert_eq!(g.len(), 1);
     assert_eq!(g[0].menu, "Window");
 
-    let g = groups(COMMANDS, default_keys, "split");
+    let g = groups(COMMANDS, default_keys, "split", InSong::ALL);
     let found = rows(&g);
     assert!(!found.is_empty());
     for r in found {
@@ -92,17 +95,17 @@ fn filter_matches_title_id_and_key() {
         );
     }
     // Case does not matter; a menu's name finds its commands.
-    let upper = groups(COMMANDS, default_keys, "SPLIT");
+    let upper = groups(COMMANDS, default_keys, "SPLIT", InSong::ALL);
     assert_eq!(rows(&upper).len(), rows(&g).len());
-    let window = groups(COMMANDS, default_keys, "window");
+    let window = groups(COMMANDS, default_keys, "window", InSong::ALL);
     assert!(rows(&window).iter().any(|r| r.id == "window.mixer"));
 
-    assert!(groups(COMMANDS, default_keys, "zzz").is_empty());
+    assert!(groups(COMMANDS, default_keys, "zzz", InSong::ALL).is_empty());
 }
 
 #[test]
 fn rows_link_to_their_manual_section() {
-    let g = groups(COMMANDS, default_keys, "");
+    let g = groups(COMMANDS, default_keys, "", InSong::ALL);
     assert_eq!(
         row(&g, "window.mixer").manual,
         Some(("mixer", "where-the-mixer-is"))
@@ -176,4 +179,43 @@ fn cheat_sheet_path_never_overwrites() {
     // The path is taken now: a third call still finds a free one.
     assert!(!cheat_sheet_path(dir.path()).exists());
     assert_ne!(cheat_sheet_path(dir.path()), a);
+}
+
+/// The pattern commands show beside a pattern while the app does not offer
+/// patterns.
+#[test]
+fn the_pattern_commands_show_beside_a_pattern() {
+    let shown = |pattern| {
+        let in_song = InSong { pattern };
+        let g = groups(COMMANDS, default_keys, "", in_song);
+        let patterns = g.iter().find(|g| g.menu == "Pattern");
+        patterns.map_or(0, |g| g.rows.len())
+    };
+    let all = core_control::pattern::IDS.len();
+    assert_eq!(shown(true), all);
+    let hidden = if core_control::pattern::OFFERED {
+        all
+    } else {
+        0
+    };
+    assert_eq!(shown(false), hidden);
+}
+
+/// The looper's commands are in the list.
+#[test]
+fn the_loopers_commands_show() {
+    let g = groups(COMMANDS, default_keys, "", InSong::ALL);
+    let looper = g.iter().find(|g| g.menu == "Looper").unwrap();
+    assert_eq!(looper.rows.len(), core_control::looper::IDS.len());
+}
+
+/// Hiding and locking tracks show once the app offers them.
+#[test]
+fn hiding_and_locking_show_when_offered() {
+    use core_control::track_flags::{IDS, OFFERED};
+    let g = groups(COMMANDS, default_keys, "", InSong::ALL);
+    let rows = || g.iter().flat_map(|g| &g.rows);
+    for id in IDS {
+        assert_eq!(rows().any(|r| r.id == *id), OFFERED, "{id}");
+    }
 }

@@ -127,6 +127,27 @@ fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], size: i64) {
     out.extend_from_slice(&size.to_be_bytes());
 }
 
+/// Creates `path`, never overwriting, for a [`CafWriter`].
+pub(crate) fn new_file(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(path)
+}
+
+fn check_shape(rate: u32, channels: u16) -> Result<(), MediaError> {
+    if !(1..=MAX_CHANNELS).contains(&channels) {
+        return Err(MediaError::Unsupported(format!(
+            "{channels} channels (VizDAW CAF files hold 1 or 2)"
+        )));
+    }
+    if rate == 0 {
+        return Err(MediaError::Unsupported("a sample rate of 0".into()));
+    }
+    Ok(())
+}
+
 /// Writes a VizDAW CAF file.
 pub struct CafWriter {
     file: File,
@@ -136,10 +157,14 @@ pub struct CafWriter {
     frames: u64,
     clipped: u64,
     hasher: blake3::Hasher,
+    /// Frames were cut after they were hashed.
+    rehash: bool,
     /// A write failed: the file may hold bytes the counts leave out.
     poisoned: bool,
     #[cfg(test)]
     fail_writes: bool,
+    #[cfg(test)]
+    fail_sync: std::sync::atomic::AtomicBool,
     dither: Tpdf,
     /// Integer depths add TPDF dither (default: at 16 bits only).
     dither_on: bool,
@@ -166,15 +191,19 @@ impl CafWriter {
         depth: BitDepth,
         mode: WriteMode,
     ) -> Result<CafWriter, MediaError> {
-        if !(1..=MAX_CHANNELS).contains(&channels) {
-            return Err(MediaError::Unsupported(format!(
-                "{channels} channels (VizDAW CAF files hold 1 or 2)"
-            )));
-        }
-        if rate == 0 {
-            return Err(MediaError::Unsupported("a sample rate of 0".into()));
-        }
-        let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        check_shape(rate, channels)?;
+        CafWriter::begin(new_file(path)?, rate, channels, depth, mode)
+    }
+
+    /// As [`CafWriter::create`], in the empty `file` ([`new_file`]).
+    pub(crate) fn begin(
+        mut file: File,
+        rate: u32,
+        channels: u16,
+        depth: BitDepth,
+        mode: WriteMode,
+    ) -> Result<CafWriter, MediaError> {
+        check_shape(rate, channels)?;
         let mut h: Vec<u8> = Vec::with_capacity(128);
         h.extend_from_slice(b"caff");
         h.extend_from_slice(&1u16.to_be_bytes());
@@ -220,9 +249,12 @@ impl CafWriter {
             frames: 0,
             clipped: 0,
             hasher: blake3::Hasher::new(),
+            rehash: false,
             poisoned: false,
             #[cfg(test)]
             fail_writes: false,
+            #[cfg(test)]
+            fail_sync: false.into(),
             dither: Tpdf::new(),
             dither_on: depth == BitDepth::Int16,
             bytes: Vec::new(),
@@ -297,6 +329,54 @@ impl CafWriter {
         Ok(())
     }
 
+    /// Appends `frames` frames of silence without writing them: the file is
+    /// extended, and what lies in between reads as zeros.
+    pub(crate) fn skip(&mut self, frames: u64) -> Result<(), MediaError> {
+        if self.poisoned {
+            return Err(MediaError::Io("an earlier write failed".into()));
+        }
+        let end = self.frames.saturating_add(frames);
+        self.file.set_len(self.place(end))?;
+        let zeros = [0u8; 4096];
+        let mut left = self.place(end) - self.place(self.frames);
+        while left > 0 {
+            let n = left.min(zeros.len() as u64);
+            self.hasher.update(zeros.get(..n as usize).unwrap_or(&[]));
+            left -= n;
+        }
+        self.frames = end;
+        self.seek_to(end)
+    }
+
+    /// Cuts the file to its first `frames` frames, if it has more.
+    /// [`CafWriter::finish`] then hashes the file anew.
+    pub(crate) fn truncate(&mut self, frames: u64) -> Result<(), MediaError> {
+        if frames >= self.frames {
+            return Ok(());
+        }
+        self.rehash = true;
+        self.file.set_len(self.place(frames))?;
+        self.frames = frames;
+        self.seek_to(frames)
+    }
+
+    /// The file offset of frame `frame`.
+    fn place(&self, frame: u64) -> u64 {
+        let frame_bytes = self.depth.bytes() as u64 * u64::from(self.channels);
+        // After the chunk's size and its edit count.
+        self.size_at + 12 + frame * frame_bytes
+    }
+
+    fn seek_to(&mut self, frame: u64) -> Result<(), MediaError> {
+        let to = self.place(frame);
+        if let Err(e) = self.file.seek(SeekFrom::Start(to)) {
+            // The next write would land elsewhere.
+            self.poisoned = true;
+            return Err(e.into());
+        }
+        Ok(())
+    }
+
     /// Frames written so far.
     pub fn frames(&self) -> u64 {
         self.frames
@@ -306,6 +386,25 @@ impl CafWriter {
     #[cfg(test)]
     pub(crate) fn fail_writes_for_test(&mut self) {
         self.fail_writes = true;
+    }
+
+    /// Test hook: the next sync fails, and those after it work: a system
+    /// may tell of lost data only once.
+    #[cfg(test)]
+    pub(crate) fn fail_sync_for_test(&self) {
+        self.fail_sync
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn sync_data(&self) -> std::io::Result<()> {
+        #[cfg(test)]
+        if self
+            .fail_sync
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            return Err(std::io::Error::other("injected sync failure"));
+        }
+        self.file.sync_data()
     }
 
     #[cfg(test)]
@@ -321,7 +420,7 @@ impl CafWriter {
     /// Flushes what was written to the disk (a recording does this every
     /// 2 s, spec §6.2); the data size stays −1 until [`CafWriter::finish`].
     pub fn sync(&self) -> Result<(), MediaError> {
-        self.file.sync_data()?;
+        self.sync_data()?;
         Ok(())
     }
 
@@ -345,7 +444,7 @@ impl CafWriter {
         let bytes = self.frames * (self.depth.bytes() as u64) * u64::from(self.channels);
         let size = i64::try_from(bytes.saturating_add(4)).unwrap_or(-1);
         // Data first, so a crash cannot persist a size beyond the data.
-        let synced = self.file.sync_data();
+        let synced = self.sync_data();
         self.file.seek(SeekFrom::Start(self.size_at))?;
         self.file.write_all(&size.to_be_bytes())?;
         self.file.sync_all()?;
@@ -353,10 +452,15 @@ impl CafWriter {
         // and the size covers whole writes only, so all three describe
         // exactly what is in the file.
         synced?;
+        let hash = if self.rehash {
+            hash_samples(&self.file, self.place(0), bytes)?
+        } else {
+            self.hasher.finalize()
+        };
         Ok((
             Written {
                 frames: self.frames,
-                content_hash: self.hasher.finalize().to_hex().to_string(),
+                content_hash: hash.to_hex().to_string(),
                 clipped: self.clipped,
             },
             self.poisoned,
@@ -551,20 +655,27 @@ impl CafReader {
 pub fn hash_file(path: &Path) -> Result<String, MediaError> {
     let r = CafReader::open(path)?;
     let total = r.info.frames * r.info.frame_bytes() as u64;
+    let hash = hash_samples(&r.file, r.info.data_offset, total)?;
+    Ok(hash.to_hex().to_string())
+}
+
+/// The hash of the `total` bytes from `offset` on, or of as many as there
+/// are.
+fn hash_samples(file: &File, offset: u64, total: u64) -> Result<blake3::Hash, MediaError> {
     let mut h = blake3::Hasher::new();
     let mut buf = vec![0u8; 1 << 20];
     let mut done = 0u64;
     while done < total {
         let n = (total - done).min(buf.len() as u64) as usize;
         let chunk = buf.get_mut(..n).unwrap_or(&mut []);
-        let got = read_full(&r.file, chunk, r.info.data_offset + done)?;
+        let got = read_full(file, chunk, offset + done)?;
         h.update(chunk.get(..got).unwrap_or(&[]));
         if got < n {
             break;
         }
         done += n as u64;
     }
-    Ok(h.finalize().to_hex().to_string())
+    Ok(h.finalize())
 }
 
 #[cfg(test)]
@@ -691,6 +802,52 @@ mod tests {
         let r = CafReader::open(&dir.path().join("t.caf")).unwrap();
         f.set_len(off + 100 * 4).unwrap();
         assert_eq!(r.read(0, &mut out, &mut Vec::new()).unwrap(), 100);
+    }
+
+    #[test]
+    fn frames_that_were_cut_are_not_hashed() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("cut.caf");
+        let mut w =
+            CafWriter::create(&p, 48_000, 2, BitDepth::Float32, WriteMode::Recording).unwrap();
+        w.write(&sine(100, 2)).unwrap();
+        w.truncate(60).unwrap();
+        w.truncate(80).unwrap();
+        w.write(&[0.25; 8]).unwrap();
+        assert_eq!(w.frames(), 64);
+        w.skip(5000).unwrap();
+        w.write(&[0.75; 2]).unwrap();
+        w.skip(3).unwrap();
+        let written = w.finish().unwrap();
+        let (info, back) = read_all(&p);
+        assert_eq!((info.frames, written.frames), (5068, 5068));
+        assert_eq!(written.content_hash, hash_file(&p).unwrap());
+        let mut want = sine(60, 2);
+        want.extend([0.25; 8]);
+        want.extend([0.0; 10_000]);
+        want.extend([0.75; 2]);
+        want.extend([0.0; 6]);
+        assert_eq!(back, want);
+    }
+
+    #[test]
+    fn skipped_frames_are_hashed_and_survive_a_crash() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("skip.caf");
+        let mut w =
+            CafWriter::create(&p, 48_000, 2, BitDepth::Float32, WriteMode::Recording).unwrap();
+        w.skip(3000).unwrap();
+        w.write(&[0.5; 4]).unwrap();
+        w.skip(7).unwrap();
+        // As a crash leaves it: no size, and it reads to its end.
+        let (info, back) = read_all(&p);
+        assert!(!info.size_known && info.recording);
+        let mut want = vec![0.0; 6000];
+        want.extend([0.5; 4]);
+        want.extend([0.0; 14]);
+        assert_eq!(back, want);
+        assert_eq!(w.finish().unwrap().content_hash, hash_file(&p).unwrap());
+        assert_eq!(read_all(&p).1, want);
     }
 
     #[test]

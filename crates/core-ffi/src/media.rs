@@ -40,6 +40,8 @@ pub enum MediaOriginRow {
     Bounced,
     /// Returned by the external editor.
     ExternalEdit,
+    /// Recorded by a looper.
+    Looped,
 }
 
 /// One media-pool item.
@@ -63,7 +65,7 @@ pub struct MediaRow {
     pub original_name: Option<String>,
     /// Why it is offline (`None`: online).
     pub offline: Option<OfflineReasonRow>,
-    /// Regions using it (any take).
+    /// Regions using it (any take), and loops.
     pub uses: u32,
     /// How much of its audio regions play, 0–100 (plan 5b Ruling 13).
     #[uniffi(default = 0.0)]
@@ -692,9 +694,40 @@ fn vizdaw_own(rel: &str, dir: bool) -> bool {
         .any(|d| rel.strip_prefix(d).is_some_and(|r| r.starts_with('/')))
 }
 
+/// How often [`only_loops`] looked at every event (test hook).
+#[cfg(feature = "test-hooks")]
+pub static SCANS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The recorded loops of `doc` that no region uses. A looper plays a file at
+/// any rate and depth, so these stay as they were recorded whatever the
+/// project's format is.
+pub fn only_loops(doc: &Document) -> BTreeSet<MediaId> {
+    let mut out: BTreeSet<MediaId> = doc
+        .media()
+        .values()
+        .filter(|m| m.origin == MediaOrigin::Looped)
+        .map(|m| m.id)
+        .collect();
+    if !out.is_empty() {
+        #[cfg(feature = "test-hooks")]
+        SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        for (_, e) in doc.all_events() {
+            if let EventBody::AudioRegion { media, .. } = e.body {
+                out.remove(&media);
+            }
+        }
+    }
+    out
+}
+
 /// The offline items of `doc` under `root`, with why (Ruling 22; the
-/// content hash is not re-checked here, Ruling 4).
-pub fn check(doc: &Document, root: &Path) -> BTreeMap<MediaId, OfflineReasonRow> {
+/// content hash is not re-checked here, Ruling 4). `loops` is
+/// [`only_loops`].
+pub fn check(
+    doc: &Document,
+    root: &Path,
+    loops: &BTreeSet<MediaId>,
+) -> BTreeMap<MediaId, OfflineReasonRow> {
     let f = doc.settings().format;
     let mut out = BTreeMap::new();
     for m in doc.media().values() {
@@ -706,9 +739,17 @@ pub fn check(doc: &Document, root: &Path) -> BTreeMap<MediaId, OfflineReasonRow>
                 Err(_) => Some(OfflineReasonRow::Unreadable),
                 Ok(r) => {
                     let i = r.info();
-                    if i.sample_rate != f.sample_rate || i.depth != f.depth {
+                    let own = loops.contains(&m.id);
+                    // A loop in a region too, and what Bounce in Place makes
+                    // in 32-bit float: any depth can be played.
+                    let any = matches!(m.origin, MediaOrigin::Looped | MediaOrigin::Bounced);
+                    let depth = any || i.depth == f.depth;
+                    if !own && (i.sample_rate != f.sample_rate || !depth) {
                         Some(OfflineReasonRow::Format)
-                    } else if i.frames != m.length_frames || i.channels != m.channels {
+                    } else if i.frames != m.length_frames
+                        || i.channels != m.channels
+                        || (own && i.sample_rate != m.sample_rate)
+                    {
                         Some(OfflineReasonRow::Length)
                     } else {
                         None
@@ -723,15 +764,17 @@ pub fn check(doc: &Document, root: &Path) -> BTreeMap<MediaId, OfflineReasonRow>
     out
 }
 
-/// The online items as the engine's media table.
+/// The online items as the engine's media table. Not the recorded loops
+/// that no region uses (`loops`): the loopers have their audio.
 pub fn files(
     doc: &Document,
     root: &Path,
     offline: &BTreeMap<MediaId, OfflineReasonRow>,
+    loops: &BTreeSet<MediaId>,
 ) -> Vec<MediaFile> {
     doc.media()
         .values()
-        .filter(|m| !offline.contains_key(&m.id))
+        .filter(|m| !offline.contains_key(&m.id) && !loops.contains(&m.id))
         .map(|m| MediaFile {
             id: m.id,
             path: root.join(&m.path),
@@ -758,6 +801,13 @@ pub fn rows(doc: &Document, offline: &BTreeMap<MediaId, OfflineReasonRow>) -> Ve
                 .push((source_offset, source_offset.saturating_add(length)));
         }
     }
+    // A loop plays its whole files.
+    for (_, set) in core_model::looper::loop_sets(doc) {
+        for id in set.media() {
+            *uses.entry(id).or_default() += 1;
+            spans.entry(id).or_default().push((0, u64::MAX));
+        }
+    }
     doc.media()
         .values()
         .map(|m| {
@@ -767,6 +817,7 @@ pub fn rows(doc: &Document, offline: &BTreeMap<MediaId, OfflineReasonRow>) -> Ve
                     Some(original_name.clone()).filter(|n| !n.is_empty()),
                 ),
                 MediaOrigin::Recorded { .. } => (MediaOriginRow::Recorded, None),
+                MediaOrigin::Looped => (MediaOriginRow::Looped, None),
                 MediaOrigin::Bounced => (MediaOriginRow::Bounced, None),
                 MediaOrigin::ExternalEdit { .. } => (MediaOriginRow::ExternalEdit, None),
             };

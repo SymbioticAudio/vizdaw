@@ -2193,3 +2193,192 @@ fn the_master_strip_shows_the_loudness_and_a_click_resets_it(cx: &mut TestAppCon
     let cleared = "Loudness: Integrated \u{2013}, Short-term \u{2013}, Momentary \u{2013}, True peak \u{2013}";
     assert!(s.find("button", cleared).is_some());
 }
+
+// ---------------------------------------------------------------------
+// Channels of hidden tracks (hide and lock, Task 9).
+
+impl Setup {
+    /// Hides or shows track `lane` of the shown sequence; the mixer reads
+    /// it at its next period.
+    fn hide(&mut self, lane: u64, hidden: bool) {
+        self.update_model(|d| {
+            d.edit(EditCommand::Lane {
+                edit: LaneEdit::SetHidden {
+                    seq: 3,
+                    lanes: vec![lane],
+                    hidden,
+                },
+            });
+        });
+        self.period();
+    }
+}
+
+#[gpui::test]
+fn a_hidden_tracks_strip_leaves_the_mixer(cx: &mut TestAppContext) {
+    let mut s = setup(cx, fake());
+    let before = s.fader_labels();
+    s.hide(30, true);
+    let after: Vec<String> = before
+        .iter()
+        .filter(|l| *l != "Fader of Audio 1")
+        .cloned()
+        .collect();
+    assert_eq!(after.len() + 1, before.len());
+    assert_eq!(s.fader_labels(), after);
+    s.hide(30, false);
+    assert_eq!(s.fader_labels(), before);
+}
+
+/// The mouse is held still while the strip hides: the drag ends by itself,
+/// with no new value, and the rest of it does nothing.
+#[gpui::test]
+fn a_strip_that_hides_ends_its_drag(cx: &mut TestAppContext) {
+    let mut s = setup(cx, fake());
+    let at = s.fader_at("Audio 2");
+    s.down(at);
+    s.move_to(point(at.x, at.y - px(2.)));
+    s.move_to(point(at.x, at.y - px(30.)));
+    let fader = T::StripFader { strip: 6 };
+    let n = s.of(fader).len();
+    s.hide(31, true);
+    assert_eq!(s.of(fader)[n..], [RELEASE]);
+    let pressed = s.model(|d| d.mixer().unwrap().pressed(MixerPlacement::View));
+    assert_eq!(pressed, None);
+    let n = s.fake.gestures().len();
+    s.move_to(point(at.x, at.y - px(50.)));
+    s.up(point(at.x, at.y - px(50.)));
+    assert_eq!(s.fake.gestures().len(), n);
+}
+
+#[gpui::test]
+fn a_name_typed_for_a_strip_that_hides_is_not_given(cx: &mut TestAppContext) {
+    let mut s = setup(cx, fake());
+    s.double_click("text", "Audio 1");
+    s.cx.simulate_input("Vox");
+    s.cx.run_until_parked();
+    s.hide(30, true);
+    let v = s.view(MixerPlacement::View).unwrap();
+    assert_eq!(v.read_with(&s.cx, |v, _| v.renaming()), None);
+    assert!(s.model(|d| d.transport_keys_enabled()));
+    let said = s.model(|d| d.status().map(str::to_owned));
+    assert_eq!(said.as_deref(), Some("Not changed: its track is hidden."));
+    s.run_menu("ui.view_arrange");
+    let calls = s.fake.calls();
+    assert!(!calls.iter().any(|c| c.starts_with("rename_strip")));
+}
+
+/// A keyboard keeps every channel: led to a hidden one, the mixer shows
+/// the next strip in its place and the keyboard stays where it is.
+#[gpui::test]
+fn a_bank_press_to_a_hidden_strip_keeps_the_keyboard_there(cx: &mut TestAppContext) {
+    use vizdaw_app::surface_relay::RelayStep;
+    let f = many(20);
+    let mut l = vizdaw_app::testing::lane_row(30, "Groove", false);
+    l.audio_out = Some(9);
+    l.hidden = true;
+    f.set_lanes(3, vec![l]);
+    let mut s = setup(cx, f);
+    let view = window_only(&mut s);
+    let n = s.fake.surface_mixers().len();
+    let lead = |s: &mut Setup, strip: u64| {
+        s.update_model(|d| {
+            d.apply_surface_step(RelayStep::ScrollMixer(strip));
+        });
+        view.update(&mut s.cx, |_, cx| cx.notify());
+        s.cx.run_until_parked();
+    };
+    lead(&mut s, 18);
+    let (x, _) = view.read_with(&s.cx, |v, _| v.scroll());
+    assert!((x - first_at(8)).abs() < 1., "strip 19 stands there: {x}");
+    assert_eq!(&s.fake.surface_mixers()[n..], &[Some(18)]);
+    // On to the strip that stands there already.
+    lead(&mut s, 19);
+    assert_eq!(&s.fake.surface_mixers()[n..], &[Some(18), Some(19)]);
+    // A hand scroll moves the keyboard as before.
+    lead(&mut s, 18);
+    view.update(&mut s.cx, |v, cx| v.scroll_to(first_at(3), 0., cx));
+    s.cx.run_until_parked();
+    assert_eq!(s.fake.surface_mixers().last(), Some(&Some(13)));
+}
+
+/// The core hears the first strip's place among all the strips, hidden
+/// ones too: its banks count them. So a hidden strip before it that goes
+/// moves the place, and the core hears it again.
+#[gpui::test]
+fn the_first_strips_place_counts_hidden_ones(cx: &mut TestAppContext) {
+    let f = many(20);
+    let mut l = vizdaw_app::testing::lane_row(30, "Groove", false);
+    l.audio_out = Some(1);
+    l.hidden = true;
+    f.set_lanes(3, vec![l]);
+    let mut s = setup(cx, f);
+    window_only(&mut s);
+    assert_eq!(s.fake.surface_mixers().last(), Some(&Some(11)));
+    let n = s.fake.surface_mixers().len();
+    s.fake.edit_mixer(|m| m.strips.retain(|x| x.id != 10));
+    s.update_model(|d| d.rename_track(30, "Drums"));
+    s.period();
+    assert_eq!(&s.fake.surface_mixers()[n..], &[Some(11)]);
+}
+
+/// Audio 1 stays for a track of another sequence, and here only a hidden
+/// one plays it: its input row goes and I is off, but R brings the track
+/// back. With one in sight beside it, the input is that one's.
+#[gpui::test]
+fn a_strip_does_not_offer_a_hidden_tracks_input(cx: &mut TestAppContext) {
+    let on = |id, name: &str, hidden| {
+        let mut l = vizdaw_app::testing::lane_row(id, name, false);
+        l.audio_out = Some(1);
+        l.hidden = hidden;
+        l
+    };
+    let kept = |lanes| {
+        let f = many(3);
+        f.set_lanes(1, vec![on(10, "Kick", false)]);
+        f.set_lanes(3, lanes);
+        f
+    };
+    let mut s = setup(cx, kept(vec![]));
+    let bare = s.element("slider", "Fader of Audio 1").bounds;
+    let mut s = setup(cx, kept(vec![on(30, "Groove", true)]));
+    let fader = s.element("slider", "Fader of Audio 1").bounds;
+    assert_eq!(fader, bare, "no empty row either");
+    assert!(s.find("menu", "Input of Groove").is_none());
+    assert!(!s.element("button", "Input monitor Audio 1").enabled);
+    assert!(s.element("button", "Record arm Audio 1").enabled);
+
+    let f = many(3);
+    f.set_lanes(3, vec![on(30, "Groove", true), on(33, "Double", false)]);
+    let mut s = setup(cx, f);
+    assert!(s.find("menu", "Input of Groove").is_none());
+    assert!(s.find("menu", "Input of Double").is_some());
+    assert!(s.element("button", "Input monitor Audio 1").enabled);
+}
+
+/// Audio 1 stays for a track of another sequence: an input menu left open
+/// when its own track hides is closed, and does not come back with it.
+#[gpui::test]
+fn an_input_menu_closes_when_its_track_hides(cx: &mut TestAppContext) {
+    let on = |id, name: &str| {
+        let mut l = vizdaw_app::testing::lane_row(id, name, false);
+        l.audio_out = Some(1);
+        l
+    };
+    for shared in [false, true] {
+        let f = many(3);
+        f.set_lanes(1, vec![on(10, "Kick")]);
+        let mut rows = vec![on(30, "Groove")];
+        rows.extend(shared.then(|| on(33, "Double")));
+        f.set_lanes(3, rows);
+        let mut s = setup(cx, f);
+        let none = s.titles().len();
+        s.click("menu", "Input of Groove");
+        assert!(s.titles().len() > none, "open");
+        s.hide(30, true);
+        assert_eq!(s.titles().len(), none, "shared: {shared}");
+        s.hide(30, false);
+        assert!(s.find("menu", "Input of Groove").is_some());
+        assert_eq!(s.titles().len(), none, "shared: {shared}");
+    }
+}

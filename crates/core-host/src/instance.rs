@@ -6,6 +6,7 @@
 use crate::error::HostError;
 use crate::info::PluginInfo;
 use crate::process::ProcessCtx;
+use core_engine::backend::StereoBuf;
 use core_engine::graph::ProcessStatus;
 use core_model::mixer::{ParamId, PluginRef};
 use std::any::Any;
@@ -20,6 +21,26 @@ pub trait AudioProcessor: Send {
     fn process(&mut self, ctx: &mut ProcessCtx<'_>) -> ProcessStatus;
     /// Clears voices, delay memory and envelopes. // RT
     fn reset(&mut self);
+    /// As `EffectNode::needs_exact_wraps`: it keeps time by the song.
+    fn needs_exact_wraps(&self) -> bool {
+        false
+    }
+    /// As `EffectNode::set_ports`. // RT
+    fn set_ports(&mut self, mask: u8) {
+        let _ = mask;
+    }
+    /// As `EffectNode::read_port`. // RT
+    fn read_port(&mut self, port: u16, out: &mut StereoBuf, frames: usize) -> bool {
+        let _ = (port, out, frames);
+        false
+    }
+    /// As `EffectNode::close_port`. // RT
+    fn close_port(&mut self, port: u16) -> bool {
+        let _ = port;
+        false
+    }
+    /// As `EffectNode::open_ports`. // RT
+    fn open_ports(&mut self) {}
 }
 
 /// What an instance asked for since the last [`PluginInstance::idle`].
@@ -168,6 +189,13 @@ pub trait PluginInstance {
     }
     /// Restores a state from [`PluginInstance::save_state`].
     fn load_state(&mut self, data: &[u8]) -> Result<(), HostError>;
+    /// [`PluginInstance::load_state`] by a caller that holds the state the
+    /// plug-in has now and loads it back after a refusal: a format that
+    /// saves that state itself to do so (VST3) need not. After an error the
+    /// plug-in may have part of `data`.
+    fn load_state_over(&mut self, data: &[u8]) -> Result<(), HostError> {
+        self.load_state(data)
+    }
     /// Sets parameters while inactive (load: state first, then the
     /// overlay, spec §4). Active instances get values through the
     /// processor instead.

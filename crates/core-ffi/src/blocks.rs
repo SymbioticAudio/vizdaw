@@ -72,6 +72,9 @@ pub struct BlockRow {
     /// A region's name (`None`: unnamed, and for other blocks).
     #[uniffi(default = None)]
     pub name: Option<String>,
+    /// It is a MIDI region that plays a pattern.
+    #[uniffi(default = false)]
+    pub pattern: bool,
 }
 
 struct Group {
@@ -97,6 +100,7 @@ impl Group {
             region: None,
             loops: 1,
             name: None,
+            pattern: false,
         }
     }
 }
@@ -137,6 +141,7 @@ fn reference_block(doc: &Document, r: &EventRow) -> BlockRow {
         region: None,
         loops: 1,
         name: None,
+        pattern: false,
     }
 }
 
@@ -157,6 +162,7 @@ pub fn region_block(r: &EventRow, kind: BlockKind) -> BlockRow {
             1
         },
         name: r.region_name.clone(),
+        pattern: r.pattern.is_some(),
     }
 }
 

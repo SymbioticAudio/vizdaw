@@ -38,9 +38,9 @@ pub(super) struct Home {
     /// inside a use, and the use's pass. The events of one clip go in one
     /// region.
     key: (u64, u64, i64),
-    start: Tick,
+    pub(super) start: Tick,
     /// Every pass of a looped region.
-    length: Tick,
+    pub(super) length: Tick,
     name: Option<String>,
 }
 
@@ -172,8 +172,9 @@ pub(super) fn emptied(
 }
 
 /// A region of ours on `lane`'s active take with exactly `home`'s window
-/// that a new region with it can join: unlooped, unmuted, and no looped
-/// region starting inside the window (Join's refusals).
+/// that a new region with it can join: no pattern (it never owns notes),
+/// unlooped, unmuted, and no looped region starting inside the window
+/// (Join's refusals).
 fn reusable(doc: &Document, seq: SeqId, lane: LaneId, home: &Home) -> Option<EventId> {
     let tk = doc.lane(seq, lane).ok()?.active()?;
     let end = home.start.0.saturating_add(home.length.0);
@@ -190,6 +191,7 @@ fn reusable(doc: &Document, seq: SeqId, lane: LaneId, home: &Home) -> Option<Eve
         .values()
         .filter(|e| {
             !e.mute
+                && e.pattern().is_none()
                 && e.tick == home.start
                 && matches!(&e.body, EventBody::MidiRegion { length, loop_count, .. }
                     if *length == home.length && *loop_count == LoopCount::Count(1))
@@ -267,4 +269,44 @@ pub(super) fn delete_regions(h: &mut History, regions: Vec<EventId>) -> Result<(
     }
     run(h, Command::Event(EventCmd::Delete { events: regions }))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_engine::fixtures::{BAR, Builder};
+    use core_model::command::PatternCmd;
+
+    /// A pattern never owns notes, so theirs' clip with its very window
+    /// gets a region of its own.
+    #[test]
+    fn a_pattern_is_never_reused() {
+        let mut b = Builder::new();
+        let (seq, lane) = b.sequence("Song", "Beat", None).unwrap();
+        let home = |tick| Home {
+            key: (0, 0, 0),
+            start: Tick(tick),
+            length: Tick(BAR),
+            name: None,
+        };
+        b.run(Command::Region(RegionCmd::Insert {
+            seq,
+            lane,
+            tick: Tick(0),
+            length: Tick(BAR),
+            name: None,
+            events: Vec::new(),
+        }))
+        .unwrap();
+        b.run(Command::Pattern(PatternCmd::Create {
+            seq,
+            lane,
+            tick: Tick(BAR),
+            length: Tick(BAR),
+            name: None,
+        }))
+        .unwrap();
+        assert!(reusable(b.doc(), seq, lane, &home(0)).is_some());
+        assert_eq!(reusable(b.doc(), seq, lane, &home(BAR)), None);
+    }
 }

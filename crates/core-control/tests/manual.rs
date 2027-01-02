@@ -100,7 +100,11 @@ fn anchors_follow_ruling_13() {
 #[test]
 fn mixer_page_has_its_sections() {
     let p = page("mixer").expect("mixer");
-    let heads: Vec<&str> = p.sections.iter().map(|s| s.heading.as_str()).collect();
+    let heads = p.sections.iter().map(|s| s.heading.as_str());
+    // Shown only once hiding is offered.
+    let heads: Vec<&str> = heads
+        .filter(|h| *h != "Channels of hidden tracks")
+        .collect();
     assert_eq!(
         &heads[..3],
         ["The Mixer", "Where the mixer is", "The mixer bar"]
@@ -128,4 +132,50 @@ fn section_for_command_finds_the_mixer() {
     assert_eq!(p.slug, "mixer");
     assert_eq!(s.anchor, "where-the-mixer-is");
     assert!(section_for_command("no.such.command").is_none());
+}
+
+#[test]
+fn bounce_in_place_has_a_page() {
+    let coverage = manual_text("COVERAGE.md");
+    for id in ["track.bounce_in_place", "region.bounce_in_place"] {
+        let (p, _) = section_for_command(id).expect(id);
+        assert_eq!(p.slug, "bounce-in-place");
+        let row = coverage.lines().find(|l| l.contains(&format!("`{id}`")));
+        let row = row.expect(id);
+        assert!(row.contains("(bounce-in-place.md)"), "{row}");
+    }
+}
+
+/// The manual has hiding and locking; Help shows the sections only once the
+/// app offers them (`track_flags::OFFERED`).
+#[test]
+fn help_leaves_out_hiding_and_locking_until_they_are_offered() {
+    use core_control::manual::{LIMIT_MAX, search};
+    use core_control::track_flags::{IDS, OFFERED};
+    for (slug, heading) in [
+        ("tracks", "Hide a track"),
+        ("tracks", "Lock a track"),
+        ("automation", "Automation on a locked track"),
+        ("recording", "Recording and locked tracks"),
+        ("import-and-export", "Merging into locked tracks"),
+        ("mixer", "Channels of hidden tracks"),
+        ("co-producer", "Locked and hidden tracks"),
+        ("bounce-in-place", "Locked and hidden tracks"),
+    ] {
+        let text = manual_text(&format!("{slug}.md"));
+        assert!(text.contains(&format!("\n## {heading}\n")), "{heading}");
+        let sections = &page(slug).unwrap().sections;
+        let shown = sections.iter().any(|s| s.heading == heading);
+        assert_eq!(shown, OFFERED, "{heading}");
+    }
+    let (written, _) = front_matter(&manual_text("tracks.md")).unwrap();
+    for id in IDS {
+        assert!(written.commands.iter().any(|c| c == id), "{id}");
+        assert_eq!(section_for_command(id).is_some(), OFFERED, "{id}");
+        assert_eq!(!search(id, LIMIT_MAX).is_empty(), OFFERED, "{id}");
+    }
+    // The sections beside them stay.
+    assert!(section_for_command("track.set_flags").is_some());
+    let tracks = page("tracks").unwrap();
+    assert!(tracks.sections.iter().any(|s| s.heading == "Takes"));
 }

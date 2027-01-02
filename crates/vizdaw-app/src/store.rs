@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use core_control::registry::InSong;
 use vizdaw_ffi::VizError;
 use vizdaw_ffi::host::InputDeviceRow;
 use vizdaw_ffi::live::InputChannelsRow;
@@ -320,6 +321,15 @@ impl DocumentStore {
         self.core.clone()
     }
 
+    /// What the open songs hold of what the app does not offer yet: its
+    /// commands and pages show in the lists.
+    pub fn in_song(&self) -> InSong {
+        let any = |has: fn(&DocumentModel) -> bool| self.documents.values().any(has);
+        InSong {
+            pattern: any(DocumentModel::has_pattern),
+        }
+    }
+
     pub fn document(&self, id: DocId) -> Option<&DocumentModel> {
         self.documents.get(&id)
     }
@@ -592,6 +602,12 @@ impl DocumentStore {
             .filter(|(_, d)| d.learn.is_learning())
             .map(|(id, _)| *id)
             .min()
+    }
+
+    /// Drops every run of taps. True if there was one.
+    pub fn cancel_taps(&mut self) -> bool {
+        let documents = self.documents.values_mut();
+        documents.fold(false, |any, d| d.cancel_taps() | any)
     }
 
     /// A window closed: its document goes. Closing twice is harmless.

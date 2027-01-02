@@ -12,8 +12,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use core_control::ControlError;
 use core_control::registry::ArgValue;
+use core_model::command::NOTES_HIDDEN;
 use vizdaw_ffi::edit::{EditCommand, EventEdit, LaneRef, PasteTrackRow};
 use vizdaw_ffi::events::{AutomationTargetRow, EventKindRow, EventRow};
+use vizdaw_ffi::pattern::PatternRow;
 use vizdaw_ffi::selection::SelectionRow;
 
 use crate::commands::{Ran, check_names, failed, ran, unavailable};
@@ -48,6 +50,13 @@ pub const TOO_FEW_TRACKS: &str = "There are not enough tracks below the selected
 /// The status of a Paste of what belongs to the song it came from.
 pub const OTHER_SONG: &str =
     "Audio regions, sequence blocks and automation can be pasted only into their own song.";
+/// What a Paste adds to its status when rows of a pattern lost an
+/// instrument of the song they came from.
+pub const ROWS_ON_TRACK: &str = "Rows with an instrument of their own now play on the track.";
+/// The status of a Paste of a pattern with two rows that would become one.
+pub const ROWS_CLASH: &str = "Two rows of a pattern play the same note on different instruments, \
+     and on this track they would be one. Change one row's note, or convert the pattern to notes, \
+     then copy it again.";
 /// The status of a Select All that found nothing.
 pub const NOTHING_HERE: &str = "There is nothing to select here.";
 
@@ -97,6 +106,11 @@ impl Clip {
                 EventKindRow::AudioRegion | EventKindRow::Reference | EventKindRow::Automation
             )
         })
+    }
+
+    /// Its patterns.
+    fn patterns(&self) -> impl Iterator<Item = &PatternRow> {
+        self.rows().filter_map(|r| r.pattern.as_ref())
     }
 
     /// The one value its automation points are of, when it holds only
@@ -156,6 +170,14 @@ impl DocumentModel {
     /// `pane` took the keys.
     pub fn set_edit_pane(&mut self, pane: EditPane) {
         self.edit_pane = pane;
+        if let EditPane::Detail(slot) = pane {
+            self.step_editor_used(slot);
+        }
+    }
+
+    /// A Step Editor has the keys.
+    pub(crate) fn step_editor_has_keys(&self) -> bool {
+        matches!(self.edit_pane, EditPane::Detail(slot) if self.step_showing_in(slot))
     }
 
     /// Whether Paste has something to paste.
@@ -164,12 +186,15 @@ impl DocumentModel {
     }
 
     /// The selected events as a clip: a selected region brings the events
-    /// it owns. `None` with none selected.
-    fn selected_clip(&self) -> Option<Clip> {
-        let selection = self.selection();
-        if selection.events.is_empty() {
-            return None;
+    /// it owns, hidden ones too; a hidden one selected by itself stays out.
+    /// Why there is none, otherwise; also with the keys in a Step Editor,
+    /// which selects steps.
+    fn selected_clip(&self) -> Result<Clip, &'static str> {
+        if self.step_editor_has_keys() {
+            return Err(NOTHING_SELECTED);
         }
+        let selection = self.acted_selection();
+        let mut hidden = false;
         let chosen: HashSet<u64> = selection.events.iter().copied().collect();
         // The events are on one sequence: a selected track's, or the shown
         // one.
@@ -179,12 +204,17 @@ impl DocumentModel {
         for seq in seqs {
             let mut tracks: Vec<ClipTrack> = Vec::new();
             let mut first = None;
-            for (index, lane) in self.lane_rows(seq).iter().enumerate() {
+            for (index, lane) in self.lanes_in_sight(seq).iter().enumerate() {
                 let rows: Vec<EventRow> = self
                     .lane_events(seq, lane.id)
                     .iter()
                     .filter(|r| {
-                        chosen.contains(&r.id) || r.region.is_some_and(|o| chosen.contains(&o))
+                        if r.region.is_some_and(|o| chosen.contains(&o)) {
+                            return true;
+                        }
+                        let picked = chosen.contains(&r.id);
+                        hidden |= picked && r.hidden;
+                        picked && !r.hidden
                     })
                     .cloned()
                     .collect();
@@ -199,10 +229,14 @@ impl DocumentModel {
                 });
             }
             if !tracks.is_empty() {
-                return Some(self.clip_of(tracks));
+                return Ok(self.clip_of(tracks));
             }
         }
-        None
+        Err(if hidden {
+            NOTES_HIDDEN
+        } else {
+            NOTHING_SELECTED
+        })
     }
 
     fn clip_of(&self, tracks: Vec<ClipTrack>) -> Clip {
@@ -263,18 +297,19 @@ impl DocumentModel {
     /// Edit > Copy: the selected events. Whether there were any.
     pub fn copy_selection(&mut self) -> bool {
         match self.selected_clip() {
-            Some(clip) => {
+            Ok(clip) => {
                 self.clipboard.set(clip);
                 true
             }
-            None => self.no_clip(NOTHING_SELECTED),
+            Err(why) => self.no_selection(why),
         }
     }
 
     /// Edit > Cut: Copy, then the events go, as one undo step.
     pub fn cut_selection(&mut self) -> bool {
-        let Some(clip) = self.selected_clip() else {
-            return self.no_clip(NOTHING_SELECTED);
+        let clip = match self.selected_clip() {
+            Ok(clip) => clip,
+            Err(why) => return self.no_selection(why),
         };
         let events = clip.rows().map(|r| r.id).collect();
         let cut = EditCommand::Event {
@@ -291,8 +326,9 @@ impl DocumentModel {
     /// Edit > Duplicate: a copy of the selected events right after them,
     /// on their own tracks. The clipboard stays as it is.
     pub fn duplicate_selection(&mut self) -> bool {
-        let Some(clip) = self.selected_clip() else {
-            return self.no_clip(NOTHING_SELECTED);
+        let clip = match self.selected_clip() {
+            Ok(clip) => clip,
+            Err(why) => return self.no_selection(why),
         };
         let lanes: Vec<LaneRef> = clip.tracks.iter().map(|t| t.lane).collect();
         self.put(&clip, &lanes, &[clip.span], "Duplicate")
@@ -306,8 +342,9 @@ impl DocumentModel {
         if !(1..=MAX_REPEATS).contains(&count) {
             return self.no_clip(BAD_COUNT);
         }
-        let Some(clip) = self.selected_clip() else {
-            return self.no_clip(NOTHING_SELECTED);
+        let clip = match self.selected_clip() {
+            Ok(clip) => clip,
+            Err(why) => return self.no_selection(why),
         };
         let lanes: Vec<LaneRef> = clip.tracks.iter().map(|t| t.lane).collect();
         let deltas: Vec<i64> = (1..=count).map(|n| clip.span.saturating_mul(n)).collect();
@@ -342,6 +379,14 @@ impl DocumentModel {
         if used.is_none() && clip.home != self.clip_home && clip.needs_home() {
             return self.no_clip(OTHER_SONG);
         }
+        let away = clip.home != self.clip_home;
+        if away && clip.patterns().any(clashes) {
+            return self.no_clip(ROWS_CLASH);
+        }
+        let lost = away
+            && clip
+                .patterns()
+                .any(|p| p.rows.iter().any(|r| r.dest.is_some()));
         let first = match used {
             Some(u) => Some(LaneRef {
                 seq: u.seq,
@@ -352,7 +397,7 @@ impl DocumentModel {
         let Some(first) = first else {
             return self.no_clip(NO_TRACK);
         };
-        let rows = self.lane_rows(first.seq);
+        let rows = self.lanes_in_sight(first.seq);
         let Some(base) = rows.iter().position(|l| l.id == first.lane) else {
             return self.no_clip(NO_TRACK);
         };
@@ -398,6 +443,7 @@ impl DocumentModel {
                 let value = self.automation_targets().names.title(&u.target);
                 self.say(format!("Pasted at {at} into {value}."));
             }
+            None if lost => self.say(format!("Pasted at {at}. {ROWS_ON_TRACK}")),
             None => self.say(format!("Pasted at {at}.")),
         }
         true
@@ -436,7 +482,7 @@ impl DocumentModel {
                     match detail.target.lane() {
                         Some(lane) => Some(LaneRef { seq, lane }),
                         None => self
-                            .selection()
+                            .acted_selection()
                             .lanes
                             .iter()
                             .find(|l| l.seq == seq)
@@ -446,7 +492,7 @@ impl DocumentModel {
                 match detail.kind {
                     DetailEditorKind::PianoRoll => self.roll_edit_lane_in(slot),
                     DetailEditorKind::StripChart => self.chart_lane(slot.into()),
-                    DetailEditorKind::List => whole(),
+                    DetailEditorKind::List | DetailEditorKind::StepEditor => whole(),
                     DetailEditorKind::DrumGrid => whole().or_else(|| {
                         let lane = self.drum_lanes_in(slot).first()?.lane;
                         Some(LaneRef {
@@ -505,10 +551,13 @@ impl DocumentModel {
                 Some(DetailEditorKind::PianoRoll) => self.roll_select_all_in(slot),
                 Some(DetailEditorKind::StripChart) => self.strip_select_all(slot.into()),
                 Some(DetailEditorKind::DrumGrid) => self.drum_select_all_in(slot),
+                // Steps are not events: there is nothing to select.
+                Some(DetailEditorKind::StepEditor) => false,
                 Some(DetailEditorKind::List) => {
                     let ids: Vec<String> = self
                         .list_rows_in(slot)
                         .iter()
+                        .filter(|r| !r.hidden())
                         .map(|r| r.id().to_owned())
                         .collect();
                     self.list_select_in(slot, &ids);
@@ -520,7 +569,7 @@ impl DocumentModel {
         found || self.no_clip(NOTHING_HERE)
     }
 
-    /// Every event the rows of `slot`'s chart show.
+    /// Every event the rows of `slot`'s chart show that no region hides.
     fn strip_select_all(&mut self, slot: ChartSlot) -> bool {
         let Some(lane) = self.chart_lane(slot) else {
             return false;
@@ -531,6 +580,9 @@ impl DocumentModel {
         }
         events.sort_unstable();
         events.dedup();
+        let rows = self.lane_events(lane.seq, lane.lane);
+        let hidden: HashSet<u64> = rows.iter().filter(|r| r.hidden).map(|r| r.id).collect();
+        events.retain(|id| !hidden.contains(id));
         if events.is_empty() {
             return false;
         }
@@ -540,6 +592,16 @@ impl DocumentModel {
             events,
         });
         true
+    }
+
+    /// Nothing to copy: `why`, or only what is on hidden tracks is
+    /// selected.
+    fn no_selection(&mut self, why: &str) -> bool {
+        if self.selection().events.is_empty() || !self.acted_selection().events.is_empty() {
+            return self.no_clip(why);
+        }
+        self.say_left_out();
+        false
     }
 
     fn no_clip(&mut self, why: &str) -> bool {
@@ -560,6 +622,10 @@ fn paste_at(clip: &Clip, lanes: &[LaneRef], seq: u64, delta: i64, home: bool) ->
                 tick: r.tick.saturating_add(delta),
                 // Another song's destinations are not this one's.
                 dest: r.dest.filter(|_| home),
+                pattern: match &r.pattern {
+                    Some(p) if !home => Some(on_track(p)),
+                    p => p.clone(),
+                },
                 ..r.clone()
             }));
     }
@@ -570,6 +636,21 @@ fn paste_at(clip: &Clip, lanes: &[LaneRef], seq: u64, delta: i64, home: bool) ->
     EditCommand::Event {
         edit: EventEdit::Paste { seq, tracks },
     }
+}
+
+/// `p` with every row on its track's instrument.
+fn on_track(p: &PatternRow) -> PatternRow {
+    let mut p = p.clone();
+    for row in &mut p.rows {
+        row.dest = None;
+    }
+    p
+}
+
+/// Whether two rows of `p` differ only in where they play.
+fn clashes(p: &PatternRow) -> bool {
+    let mut notes = HashSet::new();
+    p.rows.iter().any(|r| !notes.insert(r.note))
 }
 
 /// The Repeat sheet's typed count; `None` for anything but a whole number
@@ -587,7 +668,7 @@ pub fn enabled(id: &str, doc: &DocumentModel) -> bool {
     match id {
         PASTE => doc.can_paste(),
         SELECT_ALL => true,
-        _ => !doc.selection().events.is_empty(),
+        _ => !doc.acted_selection().events.is_empty(),
     }
 }
 
@@ -608,8 +689,9 @@ pub fn run(
         PASTE => doc.paste_clip(),
         DUPLICATE => doc.duplicate_selection(),
         REPEAT => {
-            if doc.selection().events.is_empty() {
-                return Err(failed(NOTHING_SELECTED.to_owned()));
+            if doc.acted_selection().events.is_empty() {
+                doc.no_selection(NOTHING_SELECTED);
+                return Err(refused(doc));
             }
             let Some((_, ArgValue::Int(count))) = args.iter().find(|(n, _)| n == "count") else {
                 return Err(ControlError::dialog(REPEAT_DIALOG, &["count"]));
@@ -621,5 +703,10 @@ pub fn run(
     if done {
         return Ok(ran(doc));
     }
-    Err(failed(doc.status().unwrap_or(NOTHING_SELECTED).to_owned()))
+    Err(refused(doc))
+}
+
+/// The status line's words as the refusal.
+fn refused(doc: &DocumentModel) -> ControlError {
+    failed(doc.status().unwrap_or(NOTHING_SELECTED).to_owned())
 }

@@ -1210,6 +1210,85 @@ fn an_option_drag_on_an_automation_row_bends_its_segment(cx: &mut TestAppContext
     assert!(s.model(|d| !d.gesture_open()));
 }
 
+/// On a locked track nothing bends, and one press says so once.
+#[gpui::test]
+fn an_option_drag_on_a_locked_track_bends_nothing(cx: &mut TestAppContext) {
+    let fader = AutomationTargetRow::StripFader { strip: 1 };
+    let mut s = auto_chart(cx, fader, SegmentShapeRow::Straight, (0.2, 0.8));
+    s.update_model(|d| {
+        d.edit(EditCommand::Lane {
+            edit: vizdaw_ffi::edit::LaneEdit::SetLocked {
+                seq: 3,
+                lanes: vec![30],
+                locked: true,
+            },
+        });
+    });
+    let curve = |s: &mut Setup| {
+        s.window
+            .read_with(&s.cx, |v, _| v.strip_chart(PANE_SLOT).drawn_curve(0))
+            .unwrap()
+    };
+    let straight = curve(&mut s);
+    let edits = s.fake.edits().len();
+    let sets = s.model(|d| d.status_sets());
+    let from = s.at_tick(Q / 2);
+    // A click bends nothing, so it says nothing.
+    s.drag(from, from, option());
+    assert_eq!(s.model(|d| d.status_sets()), sets);
+    s.down(from, option());
+    for i in 1..6 {
+        s.move_to(point(from.x, from.y - px(6. * i as f32)), option());
+        assert_eq!(curve(&mut s), straight);
+    }
+    s.up(point(from.x, from.y - px(30.)), option());
+    assert_eq!(s.fake.edits().len(), edits, "{:?}", s.fake.edits());
+    assert_eq!(s.model(|d| d.status_sets()), sets + 1);
+    let said = s.model(|d| d.status().map(str::to_owned)).unwrap();
+    assert!(said.ends_with(" is locked. Nothing was changed."), "{said}");
+}
+
+/// A lock that lands while a bend is held ends it at once, with one
+/// message.
+#[gpui::test]
+fn a_lock_during_a_bend_ends_it(cx: &mut TestAppContext) {
+    let fader = AutomationTargetRow::StripFader { strip: 1 };
+    let mut s = auto_chart(cx, fader, SegmentShapeRow::Straight, (0.2, 0.8));
+    let curve = |s: &mut Setup| {
+        s.window
+            .read_with(&s.cx, |v, _| v.strip_chart(PANE_SLOT).drawn_curve(0))
+            .unwrap()
+    };
+    let straight = curve(&mut s);
+    let from = s.at_tick(Q / 2);
+    s.down(from, option());
+    s.move_to(point(from.x, from.y - px(20.)), option());
+    assert_ne!(curve(&mut s), straight);
+    let sets = s.model(|d| d.status_sets());
+    let lock = |s: &mut Setup, locked| {
+        s.update_model(|d| {
+            d.edit(EditCommand::Lane {
+                edit: vizdaw_ffi::edit::LaneEdit::SetLocked {
+                    seq: 3,
+                    lanes: vec![30],
+                    locked,
+                },
+            });
+        })
+    };
+    lock(&mut s, true);
+    assert_eq!(curve(&mut s), straight);
+    assert_eq!(s.model(|d| d.status_sets()), sets + 1);
+    lock(&mut s, false);
+    let edits = s.fake.edits().len();
+    let to = point(from.x, from.y - px(30.));
+    s.move_to(to, option());
+    assert_eq!(curve(&mut s), straight);
+    s.up(to, option());
+    assert_eq!(s.fake.edits().len(), edits, "{:?}", s.fake.edits());
+    assert_eq!(s.model(|d| d.status_sets()), sets + 1);
+}
+
 /// A row that holds its value (mute) cannot curve: no edit, and no stroke.
 #[gpui::test]
 fn an_option_drag_on_a_mute_row_does_nothing(cx: &mut TestAppContext) {
@@ -1220,4 +1299,19 @@ fn an_option_drag_on_a_mute_row_does_nothing(cx: &mut TestAppContext) {
     s.drag(from, point(from.x, from.y - px(20.)), option());
     assert!(s.fake.edits().is_empty());
     assert!(s.model(|d| !d.gesture_open()));
+}
+
+/// A pattern is not among the events: the strip chart says where it is changed.
+#[gpui::test]
+fn the_strip_chart_says_a_pattern_is_left_out(cx: &mut TestAppContext) {
+    use vizdaw_app::pattern_hits::PATTERNS_NOT_LISTED;
+    let f = roll_fake();
+    let rows = vec![vizdaw_app::testing::beat_row(5, 0, 1)];
+    f.set_events(3, 31, rows);
+    let mut s = setup(cx, f);
+    let on = |lane| EditorTarget::Lane { seq: 3, lane };
+    s.update_model(|d| d.open_detail(on(31), Some(DetailEditorKind::StripChart)));
+    assert!(s.find("text", PATTERNS_NOT_LISTED).is_some());
+    s.update_model(|d| d.open_detail(on(32), Some(DetailEditorKind::StripChart)));
+    assert!(s.find("text", PATTERNS_NOT_LISTED).is_none());
 }
